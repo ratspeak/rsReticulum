@@ -3804,18 +3804,21 @@ impl LinkManager {
             }
             rns_wire::context::PacketContext::Keepalive => {
                 if let Some(active) = self.active_links.get_mut(&link_id) {
+                    // Keepalives are NOT encrypted (Packet.py).
+                    let request = data.first() == Some(&rns_link::constants::KEEPALIVE_REQUEST);
+                    // Link.py's initiator drops a request unseen: it is no sign of the peer.
+                    if request && active.link.is_initiator {
+                        tracing::trace!(
+                            link_id = hex::encode(link_id),
+                            "ignoring keepalive request on initiator side"
+                        );
+                        return;
+                    }
                     active.link.record_inbound();
                     active.link.record_rx(data.len());
 
-                    // Keepalives are NOT encrypted (Packet.py).
-                    if data.first() == Some(&rns_link::constants::KEEPALIVE_REQUEST) {
-                        // Only the responder replies.
-                        if active.link.is_initiator {
-                            tracing::trace!(
-                                link_id = hex::encode(link_id),
-                                "ignoring keepalive request on initiator side"
-                            );
-                        } else if active.link.should_respond_to_keepalive() {
+                    if request {
+                        if active.link.should_respond_to_keepalive() {
                             let resp_header = rns_wire::header::PacketHeader {
                                 flags: rns_wire::flags::PacketFlags {
                                     header_type: rns_wire::flags::HeaderType::Header1,
@@ -9248,6 +9251,69 @@ mod tests {
         ));
 
         let _ = identity_key;
+    }
+
+    /// Link.py's initiator drops an inbound keepalive request before it counts
+    /// as inbound; only a response is evidence of the peer.
+    #[test]
+    fn initiator_keepalive_request_is_no_sign_of_the_peer() {
+        let dest_hash = [0xD3; 16];
+        let identity_key = Ed25519PrivateKey::generate();
+        let identity_pub = identity_key.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(dest_hash, 1);
+        let (_responder, proof_data) =
+            Link::new_responder(&request_data, &identity_key, dest_hash, 1).unwrap();
+        initiator
+            .validate_proof(&proof_data, &identity_pub, &identity_pub.to_bytes())
+            .unwrap();
+        let link_id = initiator.link_id;
+
+        let (transport_tx, mut transport_rx) = mpsc::channel(64);
+        let (_event_tx, event_rx) = mpsc::channel(16);
+        let mut lm = LinkManager::new(transport_tx, event_rx, dest_hash, None);
+        lm.active_links
+            .insert(link_id, active_link_entry_at(initiator, 1));
+        own_test_endpoint(&mut lm, link_id);
+
+        let keepalive = |body: u8| {
+            let mut raw = rns_wire::header::PacketHeader {
+                flags: rns_wire::flags::PacketFlags {
+                    header_type: rns_wire::flags::HeaderType::Header1,
+                    context_flag: false,
+                    transport_type: rns_wire::flags::TransportType::Broadcast,
+                    destination_type: rns_wire::flags::DestinationType::Link,
+                    packet_type: rns_wire::flags::PacketType::Data,
+                },
+                hops: 0,
+                transport_id: None,
+                destination_hash: link_id,
+                context: rns_wire::context::PacketContext::Keepalive,
+            }
+            .pack();
+            raw.push(body);
+            raw
+        };
+        let silent = std::time::Duration::from_secs(60);
+        let link = &mut lm.active_links.get_mut(&link_id).unwrap().link;
+        link.keepalive.last_inbound = ago_or_skip!(silent);
+        let rx_before = link.rx_count;
+
+        lm.handle_inbound_packet(&keepalive(rns_link::constants::KEEPALIVE_REQUEST), 1);
+        let link = &lm.active_links[&link_id].link;
+        assert!(
+            link.keepalive.since_inbound() >= silent,
+            "a request refreshed the initiator"
+        );
+        assert_eq!(link.rx_count, rx_before);
+        while let Ok(message) = transport_rx.try_recv() {
+            assert!(
+                !matches!(message, TransportMessage::SendLinkEndpoint { .. }),
+                "the initiator answered a keepalive request"
+            );
+        }
+
+        lm.handle_inbound_packet(&keepalive(rns_link::constants::KEEPALIVE_RESPONSE), 1);
+        assert!(lm.active_links[&link_id].link.keepalive.since_inbound() < silent);
     }
 
     #[test]

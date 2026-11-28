@@ -4611,9 +4611,12 @@ async fn process_destination_event(
             }
 
             match header.context {
+                // Link.py's initiator drops a request unseen; only a response counts.
                 rns_wire::context::PacketContext::Keepalive => {
-                    link.record_inbound();
-                    link.record_rx(body.len());
+                    if body.first() != Some(&rns_link::constants::KEEPALIVE_REQUEST) {
+                        link.record_inbound();
+                        link.record_rx(body.len());
+                    }
                 }
                 rns_wire::context::PacketContext::LinkClose => {
                     link.record_rx(body.len());
