@@ -196,15 +196,25 @@ pub fn verify_pin(pin: &str) -> Vec<u8> {
 
 // CHANGE REFERENCE DATA.
 pub fn change_pin(old_pin: &str, new_pin: &str) -> Vec<u8> {
+    change_reference(0x80, old_pin, new_pin)
+}
+
+/// Build CHANGE REFERENCE DATA for the PUK (key reference 0x81). Each field
+/// is truncated to eight bytes; a wrong old PUK consumes a PUK retry.
+pub fn change_puk(old_puk: &str, new_puk: &str) -> Vec<u8> {
+    change_reference(0x81, old_puk, new_puk)
+}
+
+fn change_reference(reference: u8, old: &str, new: &str) -> Vec<u8> {
     use zeroize::Zeroize;
     let mut data = [0xFFu8; 16];
-    let old_bytes = old_pin.as_bytes();
-    let new_bytes = new_pin.as_bytes();
+    let old_bytes = old.as_bytes();
+    let new_bytes = new.as_bytes();
     let old_len = old_bytes.len().min(8);
     let new_len = new_bytes.len().min(8);
     data[..old_len].copy_from_slice(&old_bytes[..old_len]);
     data[8..8 + new_len].copy_from_slice(&new_bytes[..new_len]);
-    let cmd = build_apdu(INS_CHANGE_REFERENCE, 0x00, 0x80, &data);
+    let cmd = build_apdu(INS_CHANGE_REFERENCE, 0x00, reference, &data);
     data.zeroize();
     cmd
 }
@@ -859,6 +869,14 @@ mod tests {
             &apdu[13..21],
             &[0x36, 0x35, 0x34, 0x33, 0x32, 0x31, 0xFF, 0xFF]
         );
+    }
+
+    #[test]
+    fn test_change_puk() {
+        let apdu = change_puk("12345678", "87654321");
+        assert_eq!(&apdu[..5], &[0x00, 0x24, 0x00, 0x81, 0x10]);
+        assert_eq!(&apdu[5..13], b"12345678");
+        assert_eq!(&apdu[13..21], b"87654321");
     }
 
     #[test]

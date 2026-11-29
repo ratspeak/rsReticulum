@@ -42,6 +42,7 @@ pub fn rns_ratkey::apdu::attest_key(u8) -> alloc::vec::Vec<u8>
 pub fn rns_ratkey::apdu::auth_witness_request(u8) -> alloc::vec::Vec<u8>
 pub fn rns_ratkey::apdu::auth_witness_response(u8, &[u8], &[u8]) -> alloc::vec::Vec<u8>
 pub fn rns_ratkey::apdu::change_pin(&str, &str) -> alloc::vec::Vec<u8>
+pub fn rns_ratkey::apdu::change_puk(&str, &str) -> alloc::vec::Vec<u8>
 pub fn rns_ratkey::apdu::check_response(&[u8]) -> core::result::Result<&[u8], rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::apdu::ecdh_x25519(u8, &[u8; 32]) -> alloc::vec::Vec<u8>
 pub fn rns_ratkey::apdu::generate_key(u8, u8, core::option::Option<u8>, core::option::Option<u8>) -> alloc::vec::Vec<u8>
@@ -338,6 +339,7 @@ pub rns_ratkey::provision::ProvisionResult::x25519_pub: [u8; 32]
 pub fn rns_ratkey::provision::compute_identity_hash(&[u8; 32], &[u8; 32]) -> [u8; 16]
 pub fn rns_ratkey::provision::import_recoverable_identity<T: rns_ratkey::transport::PivTransport>(&mut rns_ratkey::session::PivSession<T>, &[u8], &rns_ratkey::provision::ProvisionConfig, &str) -> core::result::Result<rns_ratkey::provision::ProvisionResult, rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::provision::provision_hardware_only<T: rns_ratkey::transport::PivTransport>(&mut rns_ratkey::session::PivSession<T>, &[u8], &rns_ratkey::provision::ProvisionConfig) -> core::result::Result<rns_ratkey::provision::ProvisionResult, rns_ratkey::error::RatkeyError>
+pub fn rns_ratkey::provision::provision_hardware_only_with_puk<T: rns_ratkey::transport::PivTransport>(&mut rns_ratkey::session::PivSession<T>, &[u8], &rns_ratkey::provision::ProvisionConfig) -> core::result::Result<(rns_ratkey::provision::ProvisionResult, zeroize::Zeroizing<alloc::string::String>), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::provision::provision_mock(&mut rns_ratkey::mock::MockPivSession, &rns_ratkey::provision::ProvisionConfig) -> core::result::Result<rns_ratkey::provision::ProvisionResult, rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::provision::provision_recoverable<T: rns_ratkey::transport::PivTransport>(&mut rns_ratkey::session::PivSession<T>, &[u8], &rns_ratkey::provision::ProvisionConfig) -> core::result::Result<(rns_ratkey::provision::ProvisionResult, alloc::string::String), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::provision::read_existing<T: rns_ratkey::transport::PivTransport>(&mut rns_ratkey::session::PivSession<T>, &rns_ratkey::provision::ProvisionConfig) -> core::result::Result<rns_ratkey::provision::ProvisionResult, rns_ratkey::error::RatkeyError>
@@ -365,7 +367,9 @@ pub fn rns_ratkey::session::PivSession<rns_ratkey::PcscTransport>::connect_reade
 impl<T: rns_ratkey::transport::PivTransport> rns_ratkey::session::PivSession<T>
 pub fn rns_ratkey::session::PivSession<T>::attest_key(&mut self, u8) -> core::result::Result<alloc::vec::Vec<u8>, rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::authenticate_management_key(&mut self, &[u8]) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
+pub fn rns_ratkey::session::PivSession<T>::block_puk(&mut self) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::change_pin(&mut self, &str, &str) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
+pub fn rns_ratkey::session::PivSession<T>::change_puk(&mut self, &str, &str) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::device_type(&self) -> rns_ratkey::detect::DeviceType
 pub fn rns_ratkey::session::PivSession<T>::ecdh_x25519(&mut self, u8, &[u8; 32]) -> core::result::Result<[u8; 32], rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::firmware(&self) -> core::option::Option<&str>
@@ -548,7 +552,9 @@ pub fn rns_ratkey::session::PivSession<rns_ratkey::PcscTransport>::connect_reade
 impl<T: rns_ratkey::transport::PivTransport> rns_ratkey::session::PivSession<T>
 pub fn rns_ratkey::session::PivSession<T>::attest_key(&mut self, u8) -> core::result::Result<alloc::vec::Vec<u8>, rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::authenticate_management_key(&mut self, &[u8]) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
+pub fn rns_ratkey::session::PivSession<T>::block_puk(&mut self) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::change_pin(&mut self, &str, &str) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
+pub fn rns_ratkey::session::PivSession<T>::change_puk(&mut self, &str, &str) -> core::result::Result<(), rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::device_type(&self) -> rns_ratkey::detect::DeviceType
 pub fn rns_ratkey::session::PivSession<T>::ecdh_x25519(&mut self, u8, &[u8; 32]) -> core::result::Result<[u8; 32], rns_ratkey::error::RatkeyError>
 pub fn rns_ratkey::session::PivSession<T>::firmware(&self) -> core::option::Option<&str>

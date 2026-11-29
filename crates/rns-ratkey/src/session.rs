@@ -107,6 +107,37 @@ impl<T: PivTransport> PivSession<T> {
         }
     }
 
+    /// Change the PUK. A wrong old PUK consumes a PUK retry.
+    pub fn change_puk(&mut self, old_puk: &str, new_puk: &str) -> Result<(), RatkeyError> {
+        let cmd = zeroize::Zeroizing::new(apdu::change_puk(old_puk, new_puk));
+        let resp = self.transport.transmit(&cmd)?;
+        match apdu::check_response(&resp) {
+            Ok(_) => Ok(()),
+            Err(RatkeyError::PinFailed { remaining }) => Err(RatkeyError::PukFailed { remaining }),
+            Err(RatkeyError::PinLocked) => Err(RatkeyError::PukLocked),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Spend the PUK's retries on random codes until the card blocks it, so
+    /// nothing can reset the PIN; the PIN and keys are untouched. A PIV reset
+    /// still works once the PIN is blocked too.
+    pub fn block_puk(&mut self) -> Result<(), RatkeyError> {
+        // Retry counters hold at most 255.
+        for _ in 0..=256 {
+            let wrong = random_code();
+            match self.change_puk(&wrong, &wrong) {
+                Err(RatkeyError::PukLocked) => return Ok(()),
+                // A chance match only swaps in another discarded code.
+                Ok(()) | Err(RatkeyError::PukFailed { .. }) => continue,
+                Err(other) => return Err(other),
+            }
+        }
+        Err(RatkeyError::UnsupportedDevice(
+            "the PUK retry counter did not block".into(),
+        ))
+    }
+
     /// Send the destructive PIV reset command; see [`crate::apdu::reset_piv`]
     /// for scope and prerequisites. This method does not first block the PIN
     /// or PUK. It clears the host PIN cache only after the card reports success.
@@ -339,6 +370,21 @@ impl<T: PivTransport> PivSession<T> {
         apdu::check_response(&resp)?;
         Ok(())
     }
+}
+
+/// Eight random decimal digits, a PIN or PUK any PIV tool accepts.
+pub(crate) fn random_code() -> Zeroizing<String> {
+    let mut code = Zeroizing::new(String::with_capacity(8));
+    while code.len() < 8 {
+        let bytes = Zeroizing::new(rns_crypto::random::random_bytes(16));
+        // 250 is the largest multiple of 10 under 256: no digit is favoured.
+        for &b in bytes.iter().filter(|&&b| b < 250) {
+            if code.len() < 8 {
+                code.push(char::from(b'0' + b % 10));
+            }
+        }
+    }
+    code
 }
 
 /// PC/SC convenience alias; `connect()` lives on this monomorphization.

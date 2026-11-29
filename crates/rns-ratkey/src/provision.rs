@@ -8,8 +8,10 @@
 //! The caller owns consent, credential handling and recovery of partial work.
 //! Once both slots are written, provisioning replaces the management key with a
 //! random one it discards, so nothing can overwrite the slots again short of a
-//! PIV reset (PIN and PUK blocked; no management key needed). It does not change
-//! the card PIN or PUK, or verify attestation. `config.pin` is used only by
+//! PIV reset (PIN and PUK blocked; no management key needed). An identity with
+//! a recovery phrase gets its PUK blocked, since the phrase is the way back;
+//! [`provision_hardware_only_with_puk`] sets a random PUK and returns it. It does
+//! not change the card PIN or verify attestation. `config.pin` is used only by
 //! `provision_mock`.
 
 use std::path::PathBuf;
@@ -22,8 +24,12 @@ use crate::error::RatkeyError;
 use crate::hwid::*;
 use crate::mock::{MockPivSession, SLOT_9A, SLOT_9D, TouchPolicy};
 use crate::seed;
-use crate::session::PivSession;
+use crate::session::{PivSession, random_code};
 use crate::transport::PivTransport;
+use zeroize::Zeroizing;
+
+/// The PIV PUK a new or reset card has.
+const DEFAULT_PUK: &str = "12345678";
 
 #[derive(Debug, Clone)]
 pub struct ProvisionResult {
@@ -168,7 +174,9 @@ fn touch_str(tp: TouchPolicy) -> &'static str {
 
 /// Derive private keys from `mnemonic` on the host and import them into
 /// 9A/9D with PIN-once and the requested touch policies. Requires a connected
-/// session and valid management key, which is then rotated away. Writes
+/// session and valid management key, which is then rotated away. The PUK is
+/// blocked first: the phrase is the way back, and a known PUK would let
+/// anyone holding the token reset its PIN. Writes
 /// `.hwid` only when a directory is configured. Existing keys can be replaced,
 /// and partial failure is not rolled back; see the module's provisioning
 /// boundary.
@@ -180,6 +188,7 @@ pub fn import_recoverable_identity<T: PivTransport>(
 ) -> Result<ProvisionResult, RatkeyError> {
     let derived = seed::derive_identity(mnemonic)?;
     session.authenticate_management_key(mgmt_key)?;
+    session.block_puk()?;
     session.import_ed25519(
         SLOT_9A,
         &derived.ed25519_seed,
@@ -200,13 +209,37 @@ pub fn import_recoverable_identity<T: PivTransport>(
 /// Authenticate with the management key, generate new 9A/9D keys on the
 /// token without a seed backup, then rotate the management key away. Write
 /// `.hwid` only when configured. This can replace existing keys and has no
-/// rollback after partial failure.
+/// rollback after partial failure. The PUK is left as it was; prefer
+/// [`provision_hardware_only_with_puk`].
 pub fn provision_hardware_only<T: PivTransport>(
     session: &mut PivSession<T>,
     mgmt_key: &[u8],
     config: &ProvisionConfig,
 ) -> Result<ProvisionResult, RatkeyError> {
     session.authenticate_management_key(mgmt_key)?;
+    generate_hardware_only(session, config)
+}
+
+/// As [`provision_hardware_only`], first replacing the factory PUK with eight
+/// random digits, which come back for the owner to keep: with no phrase, the
+/// PUK is the only way to reset a blocked PIN. A PUK that is not the factory
+/// one fails with [`RatkeyError::PukFailed`] or [`RatkeyError::PukLocked`]
+/// before any key is written.
+pub fn provision_hardware_only_with_puk<T: PivTransport>(
+    session: &mut PivSession<T>,
+    mgmt_key: &[u8],
+    config: &ProvisionConfig,
+) -> Result<(ProvisionResult, Zeroizing<String>), RatkeyError> {
+    session.authenticate_management_key(mgmt_key)?;
+    let puk = random_code();
+    session.change_puk(DEFAULT_PUK, &puk)?;
+    Ok((generate_hardware_only(session, config)?, puk))
+}
+
+fn generate_hardware_only<T: PivTransport>(
+    session: &mut PivSession<T>,
+    config: &ProvisionConfig,
+) -> Result<ProvisionResult, RatkeyError> {
     let ed_pub = session.generate_ed25519(
         SLOT_9A,
         Some(apdu::PIN_POLICY_ONCE),
@@ -446,6 +479,30 @@ mod tests {
         key: Vec<u8>,
         authenticated: bool,
         writes: Vec<u8>,
+        pin: [u8; 8],
+        puk: [u8; 8],
+        puk_retries: u8,
+    }
+
+    fn padded(code: &str) -> [u8; 8] {
+        let mut field = [0xFF; 8];
+        field[..code.len()].copy_from_slice(code.as_bytes());
+        field
+    }
+
+    impl Card {
+        /// The PUK check behind CHANGE REFERENCE and RESET RETRY COUNTER.
+        fn check_puk(&mut self, offered: &[u8]) -> Result<(), Vec<u8>> {
+            if self.puk_retries == 0 {
+                return Err(vec![0x69, 0x83]);
+            }
+            if offered != self.puk {
+                self.puk_retries -= 1;
+                return Err(vec![0x63, 0xC0 | self.puk_retries]);
+            }
+            self.puk_retries = 3;
+            Ok(())
+        }
     }
 
     /// The card side of management auth, slot writes and SET MANAGEMENT KEY.
@@ -486,6 +543,20 @@ mod tests {
                         denied
                     }
                 }
+                apdu::INS_CHANGE_REFERENCE if p2 == 0x81 => match card.check_puk(&data[..8]) {
+                    Ok(()) => {
+                        card.puk.copy_from_slice(&data[8..16]);
+                        ok(Vec::new())
+                    }
+                    Err(status) => Ok(status),
+                },
+                apdu::INS_RESET_RETRY => match card.check_puk(&data[..8]) {
+                    Ok(()) => {
+                        card.pin.copy_from_slice(&data[8..16]);
+                        ok(Vec::new())
+                    }
+                    Err(status) => Ok(status),
+                },
                 apdu::INS_GENERATE_ASYMMETRIC
                 | apdu::INS_IMPORT_KEY
                 | apdu::INS_SET_MANAGEMENT_KEY
@@ -524,6 +595,9 @@ mod tests {
             key: FACTORY_MGMT_KEY.to_vec(),
             authenticated: false,
             writes: Vec::new(),
+            pin: padded("123456"),
+            puk: padded(DEFAULT_PUK),
+            puk_retries: 3,
         }));
         let meta = DeviceMeta {
             device_type: DeviceType::YubiKey5,
@@ -568,6 +642,76 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_phrase_identity_leaves_the_puk_blocked() {
+        type Flow = fn(&mut PivSession<CardTransport>) -> Result<(), RatkeyError>;
+        let flows: [(&str, Flow); 2] = [
+            ("recoverable", |s| {
+                provision_recoverable(s, &FACTORY_MGMT_KEY, &ProvisionConfig::default()).map(drop)
+            }),
+            ("restore", |s| {
+                restore(
+                    s,
+                    &FACTORY_MGMT_KEY,
+                    &ProvisionConfig::default(),
+                    TEST_MNEMONIC,
+                )
+                .map(drop)
+            }),
+        ];
+        for (name, flow) in flows {
+            let (card, mut session) = factory_card();
+            flow(&mut session).unwrap();
+            assert_eq!(card.borrow().puk_retries, 0, "{name}");
+            assert!(
+                matches!(
+                    session.unblock_pin(DEFAULT_PUK, "654321"),
+                    Err(RatkeyError::PukLocked)
+                ),
+                "{name}"
+            );
+            assert_eq!(card.borrow().pin, padded("123456"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_key_only_identity_gets_a_random_puk_that_unblocks_its_pin() {
+        let (card, mut session) = factory_card();
+        let (_, puk) = provision_hardware_only_with_puk(
+            &mut session,
+            &FACTORY_MGMT_KEY,
+            &ProvisionConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(puk.len(), 8);
+        assert!(puk.bytes().all(|b| b.is_ascii_digit()));
+        assert_ne!(puk.as_str(), DEFAULT_PUK);
+        assert_eq!(card.borrow().puk, padded(&puk));
+        assert_eq!(card.borrow().writes.len(), 3);
+
+        assert!(matches!(
+            session.unblock_pin(DEFAULT_PUK, "654321"),
+            Err(RatkeyError::PukFailed { remaining: 2 })
+        ));
+        session.unblock_pin(&puk, "654321").unwrap();
+        assert_eq!(card.borrow().pin, padded("654321"));
+    }
+
+    #[test]
+    fn a_key_only_identity_needs_the_factory_puk_before_any_key_is_written() {
+        let (card, mut session) = factory_card();
+        card.borrow_mut().puk = padded("00000000");
+        let error = provision_hardware_only_with_puk(
+            &mut session,
+            &FACTORY_MGMT_KEY,
+            &ProvisionConfig::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, RatkeyError::PukFailed { remaining: 2 }));
+        assert!(card.borrow().writes.is_empty());
+        assert_eq!(card.borrow().key, FACTORY_MGMT_KEY);
     }
 
     #[test]
