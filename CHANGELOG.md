@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Moved to curve25519-dalek 5.1 (x25519-dalek and ed25519-dalek 3.0) and serde_json 1.0.157, clearing RUSTSEC-2026-0620, -0649, -0650 and -0659. No API or wire changes.
 - `rnsd-rs --exampleconfig` shows `hop_limiter` in a `[filter]` section, where it takes effect. A `hop_limiter` under `[reticulum]` still has no effect, as in Python Reticulum, and now logs a warning.
 
 ## 1.5.2 - 2026-12-08

@@ -1,6 +1,6 @@
 //! X25519 Diffie-Hellman primitives.
 
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
@@ -42,9 +42,11 @@ pub struct X25519PublicKey {
 impl X25519PrivateKey {
     /// Generate a random key from the OS CSPRNG.
     pub fn generate() -> Self {
-        Self {
-            secret: StaticSecret::random_from_rng(OsRng),
-        }
+        let mut bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let key = Self::from_bytes(&bytes);
+        bytes.zeroize();
+        key
     }
 
     /// Store 32 bytes of private key material without changing their encoding.

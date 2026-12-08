@@ -1,7 +1,7 @@
 //! Ed25519 signing and verification.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use thiserror::Error;
 use zeroize::Zeroize;
 
@@ -50,9 +50,11 @@ pub struct Ed25519PublicKey {
 impl Ed25519PrivateKey {
     /// Generate a random key from the OS CSPRNG.
     pub fn generate() -> Self {
-        Self {
-            key: SigningKey::generate(&mut OsRng),
-        }
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let key = Self::from_bytes(&seed);
+        seed.zeroize();
+        key
     }
 
     /// Construct from a 32-byte seed.

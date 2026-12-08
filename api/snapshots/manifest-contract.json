@@ -58,13 +58,10 @@
           "rename": null,
           "kind": null,
           "target": null,
-          "requirement": "^2",
+          "requirement": "^3",
           "optional": false,
           "defaultFeatures": true,
-          "features": [
-            "hazmat",
-            "rand_core"
-          ],
+          "features": [],
           "sourceKind": "registry"
         },
         {
@@ -151,7 +148,7 @@
           "rename": null,
           "kind": null,
           "target": null,
-          "requirement": "^2",
+          "requirement": "^3",
           "optional": false,
           "defaultFeatures": true,
           "features": [
