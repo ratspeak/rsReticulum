@@ -335,7 +335,13 @@ impl ClientCtx {
             );
             ExitCode::from(1)
         })?;
-        let rc = ReticulumConfig::from_config(&config);
+        let rc = ReticulumConfig::try_from_config(&config).map_err(|e| {
+            eprintln!(
+                "rnpath-rs: invalid configuration at {}: {e}",
+                config_path.display()
+            );
+            ExitCode::from(1)
+        })?;
         let Some(rpc_key) = local_rpc_key(config_dir, &rc) else {
             eprintln!(
                 "rnpath-rs: no rpc_key configured and no transport identity at {} — cannot query rnsd.",
@@ -1581,6 +1587,24 @@ fn py_json_str(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn client_ctx_load_reports_invalid_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "rnpath-invalid-config-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config"), "[reticulum]\nshare_instance = maybe\n").unwrap();
+        let result = std::panic::catch_unwind(|| ClientCtx::load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            result.ok(),
+            Some(true),
+            "an invalid value is an error, not a panic"
+        );
+    }
 
     fn fixture() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
