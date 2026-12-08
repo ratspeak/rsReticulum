@@ -45,6 +45,9 @@ const MAX_PENDING_REQUESTS: usize = 64;
 const MAX_QUEUED_RESOURCES: usize = 8;
 const MAX_PENDING_RESOURCE_OFFERS: usize = 8;
 const RESOURCE_REJECTION_TTL: Duration = Duration::from_secs(60);
+/// Rejections remembered at once; past this the oldest is forgotten (a re-advertisement
+/// is then offered again, as Python, which remembers none, always does).
+const MAX_REJECTED_INBOUND: usize = 256;
 
 #[derive(Debug, Clone)]
 /// Remote destination and establishment options. The caller must supply a
@@ -940,11 +943,36 @@ struct SessionResources {
     pending_inbound: HashMap<[u8; 32], PendingInboundResourceOffer>,
     inbound: HashMap<[u8; 32], SessionInboundResource>,
     inbound_logicals: HashMap<[u8; 32], SessionInboundLogical>,
-    rejected_inbound: HashMap<[u8; 32], Instant>,
+    /// Rejection time and an insertion counter that orders equal times.
+    rejected_inbound: HashMap<[u8; 32], (Instant, u64)>,
+    rejected_seq: u64,
     resource_dir: Option<PathBuf>,
     inbound_reassembly_limit: Option<usize>,
     /// Python `Link.last_resource_window` / `last_resource_eifr`.
     last_inbound: Option<(usize, Option<f64>)>,
+}
+
+impl SessionResources {
+    fn remember_rejected(&mut self, resource_id: [u8; 32], now: Instant) {
+        self.rejected_seq += 1;
+        let full = self.rejected_inbound.len() >= MAX_REJECTED_INBOUND;
+        if full && !self.rejected_inbound.contains_key(&resource_id) {
+            self.rejected_inbound.retain(|_, (rejected_at, _)| {
+                now.saturating_duration_since(*rejected_at) < RESOURCE_REJECTION_TTL
+            });
+            if self.rejected_inbound.len() >= MAX_REJECTED_INBOUND
+                && let Some(oldest) = self
+                    .rejected_inbound
+                    .iter()
+                    .min_by_key(|(_, order)| **order)
+                    .map(|(id, _)| *id)
+            {
+                self.rejected_inbound.remove(&oldest);
+            }
+        }
+        self.rejected_inbound
+            .insert(resource_id, (now, self.rejected_seq));
+    }
 }
 
 struct SessionActorState {
@@ -2850,9 +2878,7 @@ async fn accept_inbound_offer(
             TransferAction::SendCancel(CancelType::Rcl, segment_hash),
         )
         .await?;
-        resources
-            .rejected_inbound
-            .insert(resource_id, Instant::now());
+        resources.remember_rejected(resource_id, Instant::now());
         return Err(LinkSessionResourceError::TooLarge {
             size: advertisement.data_size as u64,
             max,
@@ -2950,9 +2976,7 @@ async fn reject_inbound_offer(
         TransferAction::SendCancel(CancelType::Rcl, segment_hash),
     )
     .await?;
-    resources
-        .rejected_inbound
-        .insert(resource_id, Instant::now());
+    resources.remember_rejected(resource_id, Instant::now());
     Ok(true)
 }
 
@@ -3024,9 +3048,7 @@ async fn cancel_inbound_resource(
         .await?;
     }
     remove_inbound_segments(link, resources, resource_id);
-    resources
-        .rejected_inbound
-        .insert(resource_id, Instant::now());
+    resources.remember_rejected(resource_id, Instant::now());
     conclude_inbound_resource(
         resources,
         event_tx,
@@ -3152,7 +3174,7 @@ async fn process_inbound_resource_advertisement(
     if resources
         .rejected_inbound
         .get(&resource_id)
-        .is_some_and(|rejected_at| rejected_at.elapsed() < RESOURCE_REJECTION_TTL)
+        .is_some_and(|(rejected_at, _)| rejected_at.elapsed() < RESOURCE_REJECTION_TTL)
     {
         return matches!(
             send_resource_action(
@@ -3405,9 +3427,7 @@ async fn process_inbound_resource_advertisement(
     );
     if sinks.offer_tx.try_send(offer).is_err() {
         resources.pending_inbound.remove(&segment_hash);
-        resources
-            .rejected_inbound
-            .insert(resource_id, Instant::now());
+        resources.remember_rejected(resource_id, Instant::now());
         return matches!(
             send_resource_action(
                 transport_tx,
@@ -3920,7 +3940,7 @@ async fn poll_inbound_resources(
 ) -> bool {
     resources
         .rejected_inbound
-        .retain(|_, rejected_at| rejected_at.elapsed() < RESOURCE_REJECTION_TTL);
+        .retain(|_, (rejected_at, _)| rejected_at.elapsed() < RESOURCE_REJECTION_TTL);
 
     let offer_timeout = resource_offer_timeout(link);
     let expired_offers: Vec<[u8; 32]> = resources
@@ -3934,9 +3954,7 @@ async fn poll_inbound_resources(
         let Some(pending) = resources.pending_inbound.remove(&segment_hash) else {
             continue;
         };
-        resources
-            .rejected_inbound
-            .insert(resource_logical_id(&pending.advertisement), Instant::now());
+        resources.remember_rejected(resource_logical_id(&pending.advertisement), Instant::now());
         let send_result = send_resource_action(
             transport_tx,
             attached_interface,
@@ -5690,6 +5708,37 @@ mod tests {
             matches!(sent, Err(LinkSessionError::TransportUnavailable)),
             "a lost interface still ends the session: {sent:?}"
         );
+    }
+
+    #[test]
+    fn rejected_inbound_is_capped_oldest_first() {
+        let id = |n: u32| {
+            let mut h = [0u8; 32];
+            h[..4].copy_from_slice(&n.to_be_bytes());
+            h
+        };
+        let now = Instant::now();
+        let mut resources = SessionResources::default();
+        for n in 0..MAX_REJECTED_INBOUND as u32 {
+            resources.remember_rejected(id(n), now);
+        }
+
+        // Full: a new rejection forgets the oldest (equal times order by insertion).
+        resources.remember_rejected(id(9_999), now);
+        assert_eq!(resources.rejected_inbound.len(), MAX_REJECTED_INBOUND);
+        assert!(!resources.rejected_inbound.contains_key(&id(0)));
+        assert!(resources.rejected_inbound.contains_key(&id(9_999)));
+
+        // Rejecting a remembered resource again evicts nothing.
+        resources.remember_rejected(id(1), now);
+        assert_eq!(resources.rejected_inbound.len(), MAX_REJECTED_INBOUND);
+        assert!(resources.rejected_inbound.contains_key(&id(2)));
+
+        // Expired entries go before any live one is evicted.
+        let later = now + RESOURCE_REJECTION_TTL + Duration::from_secs(1);
+        resources.remember_rejected(id(10_000), later);
+        assert_eq!(resources.rejected_inbound.len(), 1);
+        assert!(resources.rejected_inbound.contains_key(&id(10_000)));
     }
 
     #[test]
