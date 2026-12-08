@@ -1821,9 +1821,12 @@ impl LinkManager {
                     Some(Ok(LinkEndpointDispatchOutcome::Expired)) => {
                         Some(LinkPacketReceiptOutcome::Expired)
                     }
-                    Some(Ok(LinkEndpointDispatchOutcome::Cancelled)) => {
-                        Some(LinkPacketReceiptOutcome::Dropped)
-                    }
+                    Some(Ok(
+                        LinkEndpointDispatchOutcome::Cancelled
+                        | LinkEndpointDispatchOutcome::Rejected(
+                            LinkEndpointSendResult::DroppedBackpressure,
+                        ),
+                    )) => Some(LinkPacketReceiptOutcome::Dropped),
                     Some(_) => Some(LinkPacketReceiptOutcome::Unavailable),
                     None if std::time::Instant::now() >= pending.deadline => {
                         Some(LinkPacketReceiptOutcome::Expired)
@@ -1995,9 +1998,13 @@ impl LinkManager {
                     LINK_ENDPOINT_ADMISSION_TIMEOUT_MAX,
                     true,
                 )),
-                Ok(LinkEndpointDispatchOutcome::Cancelled) => {
-                    Some((pending.started_at, std::time::Duration::ZERO, true))
-                }
+                // A full Link FIFO drops the packet and keeps the Link.
+                Ok(
+                    LinkEndpointDispatchOutcome::Cancelled
+                    | LinkEndpointDispatchOutcome::Rejected(
+                        LinkEndpointSendResult::DroppedBackpressure,
+                    ),
+                ) => Some((pending.started_at, std::time::Duration::ZERO, true)),
                 Err(oneshot::error::TryRecvError::Empty) => {
                     waiting.push(pending);
                     continue;
@@ -2220,9 +2227,16 @@ impl LinkManager {
         let mut failed_sends = Vec::new();
         for (index, pending) in self.pending_endpoint_sends.iter_mut().enumerate() {
             match pending.result_rx.try_recv() {
+                // A dropped packet is sent as far as the Link knows (Python's
+                // `Packet.send`); its proof wait times out. Only a Link's final
+                // packet is admitted past a full FIFO, so it is never dropped.
                 Ok(
-                    result @ (LinkEndpointSendResult::Sent | LinkEndpointSendResult::Queued { .. }),
-                ) => {
+                    result @ (LinkEndpointSendResult::Sent
+                    | LinkEndpointSendResult::Queued { .. }
+                    | LinkEndpointSendResult::DroppedBackpressure),
+                ) if !(pending.final_unbind
+                    && result == LinkEndpointSendResult::DroppedBackpressure) =>
+                {
                     if let Some(packet_hash) = pending.packet_proof_hash
                         && let Some(active) = self.active_links.get(&pending.link_id)
                         && let Some(tx) = &self.accounting_event_tx
@@ -11391,6 +11405,43 @@ mod tests {
             next_transport_message(&mut transport_rx),
             Ok(TransportMessage::DeregisterDestination { hash }) if hash == link_id
         ));
+    }
+
+    #[test]
+    fn responder_send_dropped_by_a_full_link_fifo_keeps_the_link() {
+        let (_initiator, responder) = handshaken_link_pair();
+        let link_id = responder.link_id;
+        let (transport_tx, mut transport_rx) = mpsc::channel(8);
+        let (_event_tx, event_rx) = mpsc::channel(8);
+        let mut manager = LinkManager::new(transport_tx, event_rx, [0x77; 16], None);
+        manager
+            .active_links
+            .insert(link_id, active_link_entry_at(responder, 10));
+        own_test_endpoint(&mut manager, link_id);
+
+        for result in [
+            LinkEndpointSendResult::DroppedBackpressure,
+            LinkEndpointSendResult::Sent,
+        ] {
+            manager.send_link_packet(&link_id, b"datagram").unwrap();
+            let TransportMessage::SendLinkEndpoint { result_tx, .. } =
+                transport_rx.try_recv().expect("typed endpoint send")
+            else {
+                panic!("established traffic must use the typed endpoint");
+            };
+            let _ = result_tx.send(result);
+            manager.poll_link_endpoints();
+            assert_eq!(
+                manager.active_link_count(),
+                1,
+                "{result:?} must keep the Link"
+            );
+            assert!(manager.pending_endpoint_sends.is_empty());
+            assert!(
+                transport_rx.try_recv().is_err(),
+                "{result:?} must not release the endpoint"
+            );
+        }
     }
 
     #[tokio::test]

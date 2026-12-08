@@ -85,6 +85,18 @@ impl TransportActor {
         role: crate::messages::LinkEndpointRole,
         request: crate::messages::OutboundRequest,
     ) -> crate::messages::LinkEndpointSendResult {
+        self.send_link_endpoint_admitting(link_id, role, request, false)
+    }
+
+    /// `final_packet` admits a Link's last packet (its close) one past the FIFO
+    /// bound; the endpoint takes nothing after it.
+    fn send_link_endpoint_admitting(
+        &mut self,
+        link_id: [u8; 16],
+        role: crate::messages::LinkEndpointRole,
+        request: crate::messages::OutboundRequest,
+        final_packet: bool,
+    ) -> crate::messages::LinkEndpointSendResult {
         use crate::messages::{LinkEndpointSendResult, LinkEndpointTerminalReason};
 
         let key = (link_id, role);
@@ -113,11 +125,14 @@ impl TransportActor {
             return LinkEndpointSendResult::Terminated(reason);
         }
 
-        if self.link_endpoints[&key].egress.len() >= LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
-            self.terminate_link_endpoint(key, LinkEndpointTerminalReason::EgressQueueExhausted, 0);
-            return LinkEndpointSendResult::Terminated(
-                LinkEndpointTerminalReason::EgressQueueExhausted,
-            );
+        // A full FIFO drops the new packet and keeps the Link, as Python's
+        // Backbone/Local TransmitBuffer drops past `tx_hwm`; Link-level
+        // retransmission recovers reliable traffic.
+        if !final_packet
+            && self.link_endpoints[&key].egress.len() >= LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY
+        {
+            self.count_interface_tx_drop(interface_id, request.raw.len());
+            return LinkEndpointSendResult::DroppedBackpressure;
         }
 
         let Some(raw) = self.prepare_link_endpoint_packet(link_id, interface_id, request) else {
@@ -162,7 +177,7 @@ impl TransportActor {
     ) -> crate::messages::LinkEndpointSendResult {
         use crate::messages::{LinkEndpointSendResult, LinkEndpointTerminalReason};
 
-        let result = self.send_link_endpoint(link_id, role, request);
+        let result = self.send_link_endpoint_admitting(link_id, role, request, true);
         let key = (link_id, role);
         match result {
             LinkEndpointSendResult::Sent => {
@@ -229,13 +244,7 @@ impl TransportActor {
             InterfaceSendOutcome::TooLarge => LinkEndpointSendResult::InvalidPacket,
             InterfaceSendOutcome::Sent => LinkEndpointSendResult::Sent,
             InterfaceSendOutcome::Full => {
-                if let Some(entry) = self.interfaces.get_mut(&interface_id) {
-                    entry.tx_dropped_bytes =
-                        entry.tx_dropped_bytes.saturating_add(raw.len() as u64);
-                    entry
-                        .tx_drops
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
+                self.count_interface_tx_drop(interface_id, raw.len());
                 LinkEndpointSendResult::DroppedBackpressure
             }
             outcome => {
@@ -303,29 +312,35 @@ impl TransportActor {
         }
     }
 
+    /// Callers check the FIFO bound before admission; only a Link's final
+    /// packet may sit one past it.
     fn enqueue_link_endpoint_packet(
         &mut self,
         key: ([u8; 16], crate::messages::LinkEndpointRole),
         raw: Bytes,
     ) -> crate::messages::LinkEndpointSendResult {
-        use crate::messages::{LinkEndpointSendResult, LinkEndpointTerminalReason};
+        use crate::messages::LinkEndpointSendResult;
 
         let entry = self
             .link_endpoints
             .get_mut(&key)
             .expect("validated Link endpoint disappeared before enqueue");
-        if entry.egress.len() >= LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
-            self.terminate_link_endpoint(key, LinkEndpointTerminalReason::EgressQueueExhausted, 0);
-            return LinkEndpointSendResult::Terminated(
-                LinkEndpointTerminalReason::EgressQueueExhausted,
-            );
-        }
+        debug_assert!(entry.egress.len() <= LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY);
         entry.egress.push_back(LinkEndpointQueuedPacket {
             raw,
             completion: None,
         });
         LinkEndpointSendResult::Queued {
             depth: entry.egress.len(),
+        }
+    }
+
+    fn count_interface_tx_drop(&mut self, interface_id: InterfaceId, len: usize) {
+        if let Some(entry) = self.interfaces.get_mut(&interface_id) {
+            entry.tx_dropped_bytes = entry.tx_dropped_bytes.saturating_add(len as u64);
+            entry
+                .tx_drops
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -783,12 +798,11 @@ impl TransportActor {
                     return;
                 }
                 if self.link_endpoints[&key].egress.len() >= LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
-                    let reason = crate::messages::LinkEndpointTerminalReason::EgressQueueExhausted;
-                    self.terminate_link_endpoint(key, reason, 0);
+                    self.count_interface_tx_drop(binding.interface_id, request.raw.len());
                     let _ = completion
                         .result_tx
                         .send(LinkEndpointDispatchOutcome::Rejected(
-                            LinkEndpointSendResult::Terminated(reason),
+                            LinkEndpointSendResult::DroppedBackpressure,
                         ));
                     return;
                 }

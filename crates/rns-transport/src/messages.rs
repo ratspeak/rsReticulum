@@ -294,7 +294,6 @@ pub enum LinkEndpointTerminalReason {
     InterfaceClosed,
     InterfaceOffline,
     InterfaceNotOutbound,
-    EgressQueueExhausted,
     TransportShutdown,
 }
 
@@ -321,8 +320,9 @@ pub enum LinkEndpointSendResult {
     Queued {
         depth: usize,
     },
-    /// A best-effort packet was discarded because reliable traffic was
-    /// already queued or the exact interface queue was full.
+    /// The packet was discarded and counted in the interface's `tx_drops`; the
+    /// Link stays up. Best-effort: reliable traffic was queued or the interface
+    /// queue was full. Reliable: the Link's FIFO was full.
     DroppedBackpressure,
     NotBound,
     RoleMismatch,

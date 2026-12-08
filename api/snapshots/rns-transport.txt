@@ -1046,7 +1046,6 @@ pub rns_transport::messages::LinkEndpointSendResult::RoleMismatch
 pub rns_transport::messages::LinkEndpointSendResult::Sent
 pub rns_transport::messages::LinkEndpointSendResult::Terminated(rns_transport::messages::LinkEndpointTerminalReason)
 pub enum rns_transport::messages::LinkEndpointTerminalReason
-pub rns_transport::messages::LinkEndpointTerminalReason::EgressQueueExhausted
 pub rns_transport::messages::LinkEndpointTerminalReason::InterfaceClosed
 pub rns_transport::messages::LinkEndpointTerminalReason::InterfaceNotOutbound
 pub rns_transport::messages::LinkEndpointTerminalReason::InterfaceOffline

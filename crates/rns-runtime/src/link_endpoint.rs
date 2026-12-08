@@ -422,6 +422,12 @@ pub(crate) async fn send(
         .map_err(|_| LinkEndpointError::TransportUnavailable)?
     {
         LinkEndpointSendResult::Sent | LinkEndpointSendResult::Queued { .. } => Ok(()),
+        // Python's `Packet.send` reports success when the interface drops the
+        // frame; Link-level retransmission recovers reliable traffic.
+        LinkEndpointSendResult::DroppedBackpressure => {
+            tracing::debug!(link_id = %hex::encode(link_id), "Link FIFO full, packet dropped");
+            Ok(())
+        }
         result => Err(LinkEndpointError::Send(result)),
     }
 }

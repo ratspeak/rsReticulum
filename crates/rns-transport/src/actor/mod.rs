@@ -5518,9 +5518,9 @@ mod tests {
     }
 
     #[test]
-    fn bound_link_endpoint_queue_exhaustion_is_terminal_and_bounded() {
+    fn bound_link_endpoint_full_fifo_drops_newest_and_keeps_the_link() {
         let (mut actor, _tx) = TransportActor::new();
-        let (target, _target_rx) = make_test_interface_with_capacity("blocked target", 1);
+        let (target, mut target_rx) = make_test_interface_with_capacity("blocked target", 1);
         target.tx.try_send(Bytes::from_static(b"occupied")).unwrap();
         actor.interfaces.insert(11, target);
 
@@ -5537,14 +5537,93 @@ mod tests {
             actor.bind_link_endpoint(binding, lifecycle_tx),
             crate::messages::LinkEndpointBindResult::Bound
         );
+        let tagged = |index: usize| {
+            let mut raw = make_link_data_packet(link_id, 0).to_vec();
+            raw.extend_from_slice(&(index as u32).to_be_bytes());
+            OutboundRequest {
+                raw: Bytes::from(raw),
+                destination_hash: link_id,
+            }
+        };
 
         for index in 0..LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
+            assert_eq!(
+                actor.send_link_endpoint(link_id, LinkEndpointRole::Responder, tagged(index)),
+                LinkEndpointSendResult::Queued { depth: index + 1 }
+            );
+        }
+
+        // Past the bound the newest packet is dropped and counted; the Link stays.
+        let dropped = tagged(9_999);
+        let dropped_len = dropped.raw.len() as u64;
+        assert_eq!(
+            actor.send_link_endpoint(link_id, LinkEndpointRole::Responder, dropped),
+            LinkEndpointSendResult::DroppedBackpressure
+        );
+        let key = (link_id, LinkEndpointRole::Responder);
+        assert_eq!(
+            actor.link_endpoints[&key].egress.len(),
+            LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY
+        );
+        assert_eq!(
+            actor.interfaces[&11]
+                .tx_drops
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(actor.interfaces[&11].tx_dropped_bytes, dropped_len);
+        assert!(lifecycle_rx.try_recv().is_err());
+
+        // Room returns: the FIFO drains in order and new packets are admitted.
+        assert_eq!(
+            target_rx.try_recv().unwrap(),
+            Bytes::from_static(b"occupied")
+        );
+        actor.drain_link_endpoint_egress();
+        assert_eq!(target_rx.try_recv().unwrap(), tagged(0).raw);
+        // A new send first gives the freed slot to the FIFO head.
+        assert_eq!(
+            actor.send_link_endpoint(link_id, LinkEndpointRole::Responder, tagged(256)),
+            LinkEndpointSendResult::Queued {
+                depth: LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY - 1
+            }
+        );
+        assert_eq!(target_rx.try_recv().unwrap(), tagged(1).raw);
+        for index in 2..=LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
+            actor.drain_link_endpoint_egress();
+            assert_eq!(target_rx.try_recv().unwrap(), tagged(index).raw);
+        }
+        assert!(actor.link_endpoints[&key].egress.is_empty());
+        assert!(lifecycle_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn link_close_is_admitted_past_a_full_fifo_and_unbinds_after_the_drain() {
+        let (mut actor, _tx) = TransportActor::new();
+        let (target, mut target_rx) = make_test_interface_with_capacity("blocked target", 1);
+        target.tx.try_send(Bytes::from_static(b"occupied")).unwrap();
+        actor.interfaces.insert(11, target);
+
+        let link_id = [0xB7; 16];
+        let binding = LinkEndpointBinding {
+            interface_owner: actor.interfaces.get(&(11)).map(|entry| entry.owner.id()),
+
+            link_id,
+            interface_id: 11,
+            role: LinkEndpointRole::Initiator,
+        };
+        let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
+        assert_eq!(
+            actor.bind_link_endpoint(binding, lifecycle_tx),
+            crate::messages::LinkEndpointBindResult::Bound
+        );
+        for index in 0..LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
             let mut raw = make_link_data_packet(link_id, 0).to_vec();
-            *raw.last_mut().unwrap() = index as u8;
+            raw.extend_from_slice(&(index as u32).to_be_bytes());
             assert_eq!(
                 actor.send_link_endpoint(
                     link_id,
-                    LinkEndpointRole::Responder,
+                    LinkEndpointRole::Initiator,
                     OutboundRequest {
                         raw: Bytes::from(raw),
                         destination_hash: link_id,
@@ -5554,25 +5633,51 @@ mod tests {
             );
         }
 
+        let close = make_link_data_packet_with_context(
+            link_id,
+            0,
+            rns_wire::context::PacketContext::LinkClose,
+        );
+        assert_eq!(
+            actor.send_link_endpoint_and_unbind(
+                link_id,
+                LinkEndpointRole::Initiator,
+                OutboundRequest {
+                    raw: close.clone(),
+                    destination_hash: link_id,
+                },
+            ),
+            LinkEndpointSendResult::Queued {
+                depth: LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY + 1
+            }
+        );
+        // Nothing follows the close.
         assert_eq!(
             actor.send_link_endpoint(
                 link_id,
-                LinkEndpointRole::Responder,
+                LinkEndpointRole::Initiator,
                 OutboundRequest {
                     raw: make_link_data_packet(link_id, 0),
                     destination_hash: link_id,
                 },
             ),
-            LinkEndpointSendResult::Terminated(LinkEndpointTerminalReason::EgressQueueExhausted)
+            LinkEndpointSendResult::Terminated(LinkEndpointTerminalReason::Unbound)
         );
-        let event = lifecycle_rx.try_recv().unwrap();
-        assert_eq!(event.binding, binding);
+
         assert_eq!(
-            event.reason,
-            LinkEndpointTerminalReason::EgressQueueExhausted
+            target_rx.try_recv().unwrap(),
+            Bytes::from_static(b"occupied")
         );
-        assert_eq!(event.dropped_packets, LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY);
-        assert!(lifecycle_rx.try_recv().is_err());
+        let mut last = Bytes::new();
+        for _ in 0..=LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY {
+            actor.drain_link_endpoint_egress();
+            last = target_rx.try_recv().unwrap();
+        }
+        assert_eq!(last, close);
+        assert!(actor.link_endpoints.is_empty());
+        let event = lifecycle_rx.try_recv().unwrap();
+        assert_eq!(event.reason, LinkEndpointTerminalReason::Unbound);
+        assert_eq!(event.dropped_packets, 0);
     }
 
     #[test]

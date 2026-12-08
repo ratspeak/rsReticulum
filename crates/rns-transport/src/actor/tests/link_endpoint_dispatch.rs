@@ -442,7 +442,7 @@ fn dispatch_rejected_duplicate_bind_does_not_adopt_or_cancel_original() {
 }
 
 #[test]
-fn dispatch_fifo_exhaustion_is_bounded_and_resolves_every_queued_receipt() {
+fn dispatch_full_fifo_drops_newest_and_keeps_queued_receipts() {
     let (mut actor, mut rx) = fixture();
     let token = bind(&mut actor);
     actor.interfaces[&7]
@@ -458,29 +458,41 @@ fn dispatch_fifo_exhaustion_is_bounded_and_resolves_every_queued_receipt() {
         );
         execute(&mut actor);
     }
+    let key = (binding().link_id, binding().role);
     assert_eq!(
-        actor.link_endpoints[&(binding().link_id, binding().role)]
-            .egress
-            .len(),
+        actor.link_endpoints[&key].egress.len(),
         LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY
     );
-    pending.push(
-        token
-            .try_send(packet(2), Instant::now() + Duration::from_secs(1))
-            .unwrap(),
-    );
+    let mut dropped = token
+        .try_send(packet(2), Instant::now() + Duration::from_secs(1))
+        .unwrap();
     execute(&mut actor);
-    assert!(actor.link_endpoints.is_empty());
-    for mut receipt in pending {
-        assert_eq!(
-            receipt.try_recv().unwrap(),
-            LinkEndpointDispatchOutcome::Rejected(LinkEndpointSendResult::Terminated(
-                LinkEndpointTerminalReason::EgressQueueExhausted
-            ))
-        );
+    assert_eq!(
+        dropped.try_recv().unwrap(),
+        LinkEndpointDispatchOutcome::Rejected(LinkEndpointSendResult::DroppedBackpressure)
+    );
+    assert_eq!(
+        actor.link_endpoints[&key].egress.len(),
+        LINK_ENDPOINT_EGRESS_QUEUE_CAPACITY
+    );
+    assert_eq!(
+        actor.interfaces[&7]
+            .tx_drops
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    for receipt in &mut pending {
+        assert!(receipt.try_recv().is_err(), "queued receipts stay pending");
     }
+
     assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"occupied"));
-    assert!(rx.try_recv().is_err());
+    actor.drain_link_endpoint_egress();
+    assert!(matches!(
+        pending[0].try_recv().unwrap(),
+        LinkEndpointDispatchOutcome::Sent { .. }
+    ));
+    assert_eq!(rx.try_recv().unwrap(), packet(1).raw);
+    assert!(actor.link_endpoints.contains_key(&key));
 }
 
 #[test]

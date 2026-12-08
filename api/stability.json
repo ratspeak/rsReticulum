@@ -51,8 +51,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-transport.txt",
-      "itemCount": 2284,
-      "sha256": "cb73bca1a2b684c579a1627c083c8ce46825cc7228b7730210ef4127b4d52e13"
+      "itemCount": 2283,
+      "sha256": "446c2db90b9b6e0de907c0291a5380915f8deae26ef26941ebbe46a9b8fc8476"
     },
     {
       "name": "rns-link",
@@ -450,7 +450,8 @@
         "pub struct rns_transport::reverse_table::ReverseEntry",
         "pub struct rns_transport::reverse_table::ReverseTable",
         "pub struct rns_transport::traffic::InterfaceTraffic",
-        "pub struct rns_transport::traffic::TrafficCounter"
+        "pub struct rns_transport::traffic::TrafficCounter",
+        "pub rns_transport::messages::LinkEndpointTerminalReason::EgressQueueExhausted"
       ],
       "rns-link": [
         "pub enum rns_link::link::CloseReason"

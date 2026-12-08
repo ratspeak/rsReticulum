@@ -5470,6 +5470,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_packet_dropped_by_a_full_link_fifo_is_sent_as_far_as_the_link_knows() {
+        // Python's `Packet.send` succeeds when the interface drops the frame;
+        // only a real transport failure may end the session.
+        let destination_hash = [0xBD; 16];
+        let server_signing = Ed25519PrivateKey::generate();
+        let server_public = server_signing.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut responder, proof_data) =
+            Link::new_responder(&request_data, &server_signing, destination_hash, 1).unwrap();
+        let rtt_data = initiator
+            .validate_proof(&proof_data, &server_public, &server_public.to_bytes())
+            .unwrap();
+        responder.receive_rtt_packet(&rtt_data).unwrap();
+
+        // A bare channel: the test, not a helper, answers each send.
+        let (transport_tx, mut transport_rx) = mpsc::channel(1);
+        for result in [
+            rns_transport::messages::LinkEndpointSendResult::DroppedBackpressure,
+            rns_transport::messages::LinkEndpointSendResult::Sent,
+        ] {
+            let mut pending_packets = HashSet::new();
+            let send = send_application_packet(
+                &transport_tx,
+                7,
+                &mut initiator,
+                &mut pending_packets,
+                b"datagram".to_vec(),
+            );
+            let reply = async {
+                match transport_rx.recv().await.unwrap() {
+                    TransportMessage::SendLinkEndpoint { result_tx, .. } => {
+                        let _ = result_tx.send(result);
+                    }
+                    other => panic!("unexpected transport message: {other:?}"),
+                }
+            };
+            let (sent, ()) = tokio::join!(send, reply);
+            assert!(sent.is_ok(), "{result:?} must not fail the send: {sent:?}");
+        }
+
+        let (transport_tx, mut transport_rx) = mpsc::channel(1);
+        let mut pending_packets = HashSet::new();
+        let send = send_application_packet(
+            &transport_tx,
+            7,
+            &mut initiator,
+            &mut pending_packets,
+            b"datagram".to_vec(),
+        );
+        let reply = async {
+            match transport_rx.recv().await.unwrap() {
+                TransportMessage::SendLinkEndpoint { result_tx, .. } => {
+                    let _ =
+                        result_tx
+                            .send(rns_transport::messages::LinkEndpointSendResult::Terminated(
+                            rns_transport::messages::LinkEndpointTerminalReason::InterfaceClosed,
+                        ));
+                }
+                other => panic!("unexpected transport message: {other:?}"),
+            }
+        };
+        let (sent, ()) = tokio::join!(send, reply);
+        assert!(
+            matches!(sent, Err(LinkSessionError::TransportUnavailable)),
+            "a lost interface still ends the session: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn oversized_request_starts_a_request_resource() {
         let destination_hash = [0xBE; 16];
         let server_signing = Ed25519PrivateKey::generate();
