@@ -177,19 +177,25 @@ pub enum PacketAdmission {
 /// Python `Transport.MAX_RECEIPTS`.
 const MAX_PENDING_PROOFS: usize = 1024;
 
+/// Python `Transport.receipts_check_interval`: timed-out receipts are culled
+/// at most this often, so a proof a little past its timeout still counts.
+const RECEIPT_CULL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Sent packets awaiting a delivery proof, bounded as Python bounds receipts:
-/// at most [`MAX_PENDING_PROOFS`] (oldest culled) and each forgotten after
-/// the Link's proof timeout (`Packet.py` `PacketReceipt.timeout`). A proof
+/// at most [`MAX_PENDING_PROOFS`] (oldest culled), and each forgotten at the
+/// first cull after the Link's proof timeout (`Packet.py`
+/// `PacketReceipt.timeout`, culled by `Transport.jobs` once a second). A proof
 /// for a forgotten packet is ignored, as Python ignores a culled receipt's.
 #[derive(Default)]
 pub(crate) struct PendingProofs {
     sent_at: HashMap<[u8; 32], (Instant, Duration)>,
     order: VecDeque<[u8; 32]>,
+    last_culled: Option<Instant>,
 }
 
 impl PendingProofs {
     pub(crate) fn insert(&mut self, packet_hash: [u8; 32], now: Instant, timeout: Duration) {
-        self.expire(now);
+        self.cull(now);
         if self.sent_at.insert(packet_hash, (now, timeout)).is_none() {
             self.order.push_back(packet_hash);
         }
@@ -203,8 +209,21 @@ impl PendingProofs {
         }
     }
 
-    pub(crate) fn remove(&mut self, packet_hash: &[u8; 32]) -> bool {
+    /// A proof arrived: true when its packet is still pending.
+    pub(crate) fn remove(&mut self, packet_hash: &[u8; 32], now: Instant) -> bool {
+        self.cull(now);
         self.sent_at.remove(packet_hash).is_some()
+    }
+
+    fn cull(&mut self, now: Instant) {
+        if self
+            .last_culled
+            .is_some_and(|at| now.saturating_duration_since(at) < RECEIPT_CULL_INTERVAL)
+        {
+            return;
+        }
+        self.last_culled = Some(now);
+        self.expire(now);
     }
 
     fn expire(&mut self, now: Instant) {
@@ -4755,7 +4774,7 @@ async fn process_destination_event(
                     let mut packet_hash = [0u8; 32];
                     packet_hash.copy_from_slice(&body[..32]);
                     if link.validate_peer_packet_proof(&packet_hash, body).is_ok() {
-                        let delivered_packet = state.packets.remove(&packet_hash);
+                        let delivered_packet = state.packets.remove(&packet_hash, Instant::now());
                         let delivered_channel = if delivered_packet {
                             false
                         } else {
@@ -5757,31 +5776,79 @@ mod tests {
             proofs.insert(hash(n), start, timeout);
         }
         assert_eq!(proofs.len(), MAX_PENDING_PROOFS);
-        assert!(!proofs.remove(&hash(0)), "culled receipt");
-        assert!(proofs.remove(&hash(10)));
+        assert!(!proofs.remove(&hash(0), start), "culled receipt");
+        assert!(proofs.remove(&hash(10), start));
 
-        // Each expires after the Link's proof timeout.
+        // Each is forgotten at the first cull after the Link's proof timeout.
         let mut proofs = PendingProofs::default();
         proofs.insert(hash(1), start, timeout);
         proofs.insert(hash(2), start + Duration::from_secs(5), timeout);
         proofs.insert(hash(3), start + Duration::from_secs(7), timeout);
-        assert!(!proofs.remove(&hash(1)), "expired receipt");
-        assert!(proofs.remove(&hash(2)));
+        assert!(
+            !proofs.remove(&hash(1), start + Duration::from_secs(7)),
+            "expired receipt"
+        );
+        assert!(proofs.remove(&hash(2), start + Duration::from_secs(7)));
 
         // A long Link that never gets proofs stays bounded (500,000 sends).
         let mut proofs = PendingProofs::default();
         for n in 0..500_000u32 {
-            proofs.insert(
-                hash(n),
-                start + Duration::from_millis(u64::from(n)),
-                timeout,
-            );
+            let now = start + Duration::from_millis(u64::from(n));
+            proofs.insert(hash(n), now, timeout);
             if n % 2 == 0 {
-                proofs.remove(&hash(n));
+                proofs.remove(&hash(n), now);
             }
         }
         assert!(proofs.len() <= MAX_PENDING_PROOFS);
         assert!(proofs.order.len() <= 4 * MAX_PENDING_PROOFS + 1);
+    }
+
+    /// Python culls timed-out receipts once a second (`Transport.jobs`,
+    /// `receipts_check_interval`), so on a fast Link, whose proof timeout is
+    /// milliseconds, a proof that trails a burst of sends still counts.
+    #[test]
+    fn a_proof_counts_until_the_first_cull_after_its_timeout() {
+        let start = Instant::now();
+        let timeout = Duration::from_millis(30);
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let hash = |n: u32| {
+            let mut h = [0u8; 32];
+            h[..4].copy_from_slice(&n.to_be_bytes());
+            h
+        };
+
+        // A burst over 500 ms: each send is past the earlier packets' timeout,
+        // and none of them culls them.
+        let mut proofs = PendingProofs::default();
+        for n in 0..50u32 {
+            proofs.insert(hash(n), ms(u64::from(n) * 10), timeout);
+        }
+        for n in 0..50u32 {
+            assert!(
+                proofs.remove(&hash(n), ms(900)),
+                "proof {n} within the cull interval"
+            );
+        }
+
+        // The cull a second after the last one forgets a timed-out packet,
+        // whether a send or the proof itself brings it about.
+        let mut proofs = PendingProofs::default();
+        proofs.insert(hash(1), ms(0), timeout);
+        proofs.insert(hash(2), ms(1_000), timeout);
+        assert!(
+            !proofs.remove(&hash(1), ms(1_010)),
+            "culled by the send at 1 s"
+        );
+        assert!(
+            !proofs.remove(&hash(2), ms(2_500)),
+            "culled as its proof arrives"
+        );
+
+        // A packet still inside its timeout survives a cull.
+        let mut proofs = PendingProofs::default();
+        proofs.insert(hash(1), ms(0), Duration::from_secs(6));
+        proofs.insert(hash(2), ms(1_500), timeout);
+        assert!(proofs.remove(&hash(1), ms(1_600)));
     }
 
     #[tokio::test]
@@ -5811,8 +5878,7 @@ mod tests {
             .await
             .unwrap();
         }
-        // Bounded by count, and here mostly by time: a fresh in-memory Link's
-        // proof timeout is a few milliseconds.
+        // Bounded by count: these sends fall inside one cull interval.
         assert!(pending.len() <= MAX_PENDING_PROOFS, "{}", pending.len());
         drop(transport_tx);
         drain.await.unwrap();
