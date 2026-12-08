@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.5.2 - 2026-12-08
+
 - An incoming Resource refuses parts beyond its advertised transfer size, so a peer can no longer send MTU-sized parts for a small advertisement and fill memory.
 - MessagePack from peers (Link requests and responses, Resource advertisements and hashmap updates, discovery announces, tunnel synthesis, rnsh, rncp, rngit) is decoded at most 63 containers deep, through `rns_identity::msgpack::read_value`, instead of rmpv's 512, which overflowed the stack of a debug build.
 - TCP server interfaces take `client_limit`, as Backbone listeners do. Python's TCPServerInterface has no limit, so there is none by default.
@@ -9,6 +11,15 @@
 - Apple Bluetooth: a CoreBluetooth manager asks for state restoration only where the app declares the `bluetooth-central` or `bluetooth-peripheral` background mode. iOS raises an exception otherwise, which aborted any process without them, such as a Network Extension, as soon as Bluetooth Peer or a Bluetooth radio started. An Objective-C exception from creating a manager, scanning, or advertising now comes back as an error instead of ending the process.
 - Hardware identities: provisioning a YubiKey replaces its PIV management key with a random one it does not keep, once both identity slots are written, so nothing with the factory key can overwrite them. Setting the key up again takes a PIV reset, which needs only the PIN and PUK blocked. `PivSession::rotate_management_key` and `apdu::set_management_key` are new.
 - Hardware identities: provisioning with a recovery phrase (`provision_recoverable`, `restore`) blocks the YubiKey's PUK, which was left at the factory `12345678`, so anyone holding the key could reset its PIN; the phrase is the way back. `provision_hardware_only_with_puk` sets a random eight-digit PUK on a key-only identity and returns it for the owner to keep; `provision_hardware_only` still leaves the PUK as it was. `PivSession::change_puk`, `PivSession::block_puk` and `apdu::change_puk` are new.
+- A Link initiator goes stale on time when its keepalives drift out of phase, and ignores keepalive requests sent to it, as Link.py does.
+- A full Link send queue drops the newest packet and keeps the Link, as Python's interfaces drop past their high-water mark, instead of closing it. `EgressQueueExhausted` is gone; see the [1.5 migration guide](api/migrations/1.5.md).
+- Pending delivery proofs on a Link are bounded as Python bounds receipts: at most 1024, culled once a second after the Link's proof timeout. `send_packet_without_receipt` sends a Link packet without keeping one.
+- Less CPU and storage churn: an idle USB or TCP RNode writer waits for work instead of waking every 10 ms, each packet is hashed once, routing state and the packet hashlist are saved only when they change, and a split Resource keeps one copy of its payload while joining.
+- Apple Bluetooth no longer leaks memory on every write, notification, and scan (now on objc2 0.6), Bluetooth Peer scans actively only for peers it would connect to, and a poisoned lock in a CoreBluetooth callback no longer crashes.
+- Embedders can cap the duplicate-packet hashlist and read transport table sizes, ask which interface an established Link uses, and see the emission time of the packet that last refreshed a cached announce.
+- The announce a destination stamp was made for goes out before later path responses, as upstream's stamp queue sends it.
+- Remembered inbound Resource rejections are capped, Link endpoint tombstones are retired once the transport is gone, and Resource part logs moved to trace.
+- `rnpath-rs` reports an invalid config instead of panicking.
 
 ## 1.5.1 - 2026-11-18
 
