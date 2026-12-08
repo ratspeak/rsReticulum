@@ -3268,10 +3268,16 @@ impl LinkManager {
 
     fn retire_endpoint_tombstones(&mut self) -> bool {
         let before = self.endpoint_tombstones.len();
-        self.endpoint_tombstones.retain(|_, tombstone| {
-            !tombstone.barrier_acknowledged
-                || (tombstone.lifecycle_required && !tombstone.lifecycle_seen)
-        });
+        if self.transport_tx.is_closed() {
+            // Barriers and lifecycle events can no longer arrive, and there is
+            // no transport left to order a reused Link id against.
+            self.endpoint_tombstones.clear();
+        } else {
+            self.endpoint_tombstones.retain(|_, tombstone| {
+                !tombstone.barrier_acknowledged
+                    || (tombstone.lifecycle_required && !tombstone.lifecycle_seen)
+            });
+        }
         self.endpoint_tombstones.len() != before
     }
 
@@ -4599,7 +4605,7 @@ impl LinkManager {
                         for (rh, transfer) in &mut active.inbound_resources {
                             let progress_before = transfer.progress();
                             let action = transfer.receive_part(plaintext.clone());
-                            tracing::info!(
+                            tracing::trace!(
                                 link_id = hex::encode(link_id),
                                 resource = hex::encode(&rh[..8]),
                                 action = ?action,
@@ -12103,6 +12109,35 @@ mod tests {
             Ok(TransportMessage::BindLinkEndpoint { binding, .. })
                 if binding.link_id == link_id && binding.interface_id == interface_id
         ));
+    }
+
+    #[test]
+    fn tombstones_retire_when_the_transport_is_gone() {
+        let (_initiator, responder) = handshaken_link_pair();
+        let link_id = responder.link_id;
+        let (transport_tx, mut transport_rx) = mpsc::channel(8);
+        let (_event_tx, event_rx) = mpsc::channel(8);
+        let mut manager = LinkManager::new(transport_tx, event_rx, [0x77; 16], None);
+        manager
+            .active_links
+            .insert(link_id, active_link_entry_at(responder, 10));
+        own_test_endpoint(&mut manager, link_id);
+
+        // An accepted atomic close waits for a lifecycle event and a barrier.
+        assert!(manager.close_active_link(link_id, CloseReason::DestinationClosed, true));
+        let TransportMessage::SendLinkEndpointAndUnbind { result_tx, .. } =
+            transport_rx.try_recv().expect("atomic Link close")
+        else {
+            panic!("expected atomic final send");
+        };
+        let _ = result_tx.send(LinkEndpointSendResult::Queued { depth: 1 });
+        manager.poll_link_endpoints();
+        assert!(manager.endpoint_tombstones.contains_key(&link_id));
+
+        // The transport goes away before either arrives.
+        drop(transport_rx);
+        assert!(manager.poll_link_endpoints());
+        assert!(manager.endpoint_tombstones.is_empty());
     }
 
     #[test]
