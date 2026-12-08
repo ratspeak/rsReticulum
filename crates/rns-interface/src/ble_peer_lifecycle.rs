@@ -7,7 +7,9 @@
 //! `PlatformUnavailable`; stopping states are not rewound. Invalid transitions
 //! return an error rather than changing state.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
+
+use crate::LockUnpoisoned;
 
 /// Sub-states for `Starting` and `Stopping` are explicit so each can reject
 /// events that don't belong to its phase.
@@ -176,11 +178,11 @@ impl PeripheralLifecycle {
     }
 
     pub fn current(&self) -> PeripheralState {
-        *self.lock().expect("poisoned")
+        *self.state.lock_unpoisoned()
     }
 
     pub fn apply(&self, event: LifecycleEvent) -> Result<PeripheralState, TransitionError> {
-        let mut guard = self.lock().expect("poisoned");
+        let mut guard = self.state.lock_unpoisoned();
         let next = transition(*guard, &event)?;
         *guard = next;
         Ok(next)
@@ -188,12 +190,6 @@ impl PeripheralLifecycle {
 
     pub fn is_advertising(&self) -> bool {
         matches!(self.current(), PeripheralState::Advertising)
-    }
-
-    fn lock(
-        &self,
-    ) -> Result<MutexGuard<'_, PeripheralState>, PoisonError<MutexGuard<'_, PeripheralState>>> {
-        self.state.lock()
     }
 }
 
@@ -657,5 +653,24 @@ mod tests {
         lc.apply(LifecycleEvent::AdvertiseStopped).unwrap();
         lc.apply(LifecycleEvent::ServicesRemoved).unwrap();
         assert_eq!(lc.current(), PeripheralState::Stopped);
+    }
+
+    #[test]
+    fn poisoned_lifecycle_still_transitions() {
+        let lc = PeripheralLifecycle::new();
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(|| {
+                    let _guard = lc.state.lock().unwrap();
+                    panic!("poison the lifecycle lock");
+                })
+                .join();
+        });
+        assert!(lc.state.is_poisoned());
+        assert_eq!(lc.current(), PeripheralState::Idle);
+        assert_eq!(
+            lc.apply(LifecycleEvent::StartRequested),
+            Ok(PeripheralState::StartingWaitingPlatform)
+        );
     }
 }

@@ -2,7 +2,9 @@
 //! scanning states to `StartingWaitingPlatform`. A later `PlatformReady` can
 //! resume scanning; stopping states are not rewound.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
+
+use crate::LockUnpoisoned;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -163,11 +165,11 @@ impl CentralLifecycle {
     }
 
     pub fn current(&self) -> CentralState {
-        *self.lock().expect("poisoned")
+        *self.state.lock_unpoisoned()
     }
 
     pub fn apply(&self, event: CentralEvent) -> Result<CentralState, CentralTransitionError> {
-        let mut guard = self.lock().expect("poisoned");
+        let mut guard = self.state.lock_unpoisoned();
         let next = transition(*guard, &event)?;
         *guard = next;
         Ok(next)
@@ -175,12 +177,6 @@ impl CentralLifecycle {
 
     pub fn is_scanning(&self) -> bool {
         matches!(self.current(), CentralState::Scanning)
-    }
-
-    fn lock(
-        &self,
-    ) -> Result<MutexGuard<'_, CentralState>, PoisonError<MutexGuard<'_, CentralState>>> {
-        self.state.lock()
     }
 }
 
@@ -485,5 +481,24 @@ mod tests {
         assert_eq!(lc.current(), CentralState::StartingWaitingPlatform);
         lc.apply(CentralEvent::PlatformReady).unwrap();
         assert_eq!(lc.current(), CentralState::Scanning);
+    }
+
+    #[test]
+    fn poisoned_lifecycle_still_transitions() {
+        let lc = CentralLifecycle::new();
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(|| {
+                    let _guard = lc.state.lock().unwrap();
+                    panic!("poison the lifecycle lock");
+                })
+                .join();
+        });
+        assert!(lc.state.is_poisoned());
+        assert_eq!(lc.current(), CentralState::Idle);
+        assert_eq!(
+            lc.apply(CentralEvent::StartRequested),
+            Ok(CentralState::StartingWaitingPlatform)
+        );
     }
 }

@@ -62,3 +62,18 @@ pub mod udp;
 pub mod weave;
 
 mod background_announce;
+
+#[cfg(feature = "ble")]
+/// A poisoned std mutex is recovered, never unwrapped: a panic in an Apple
+/// `extern "C"` delegate aborts the whole process (the iOS tunnel included).
+pub(crate) trait LockUnpoisoned<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+#[cfg(feature = "ble")]
+impl<T> LockUnpoisoned<T> for std::sync::Mutex<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}

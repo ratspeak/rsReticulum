@@ -5,6 +5,7 @@
 
 #![cfg(any(target_os = "ios", target_os = "macos"))]
 
+use crate::LockUnpoisoned;
 use crate::apple_objc::{cbuuid, nsarray, nsdata};
 use crate::ble_tx_queue::PacketQueue;
 use objc2::rc::{Retained, autoreleasepool};
@@ -113,10 +114,7 @@ fn last_disconnect_reason() -> &'static Mutex<HashMap<String, DisconnectReason>>
 }
 
 pub fn take_last_disconnect_reason(address: &str) -> Option<DisconnectReason> {
-    last_disconnect_reason()
-        .lock()
-        .ok()
-        .and_then(|mut g| g.remove(address))
+    last_disconnect_reason().lock_unpoisoned().remove(address)
 }
 
 /// Owns retained Objective-C connection objects until the final `Arc` is
@@ -219,7 +217,8 @@ pub async fn connect_peer(
             let _: () = msg_send![delegate, release];
             let _: () = msg_send![peripheral, release];
         });
-        if let Ok(mut g) = pending().lock() {
+        {
+            let mut g = pending().lock_unpoisoned();
             for kind in [
                 CallbackKind::Connect,
                 CallbackKind::Services,
@@ -368,7 +367,7 @@ pub async fn connect_peer(
 
     let online = Arc::new(AtomicBool::new(true));
     {
-        let mut g = online_flags().lock().expect("online_flags lock");
+        let mut g = online_flags().lock_unpoisoned();
         g.insert(address.clone(), online.clone());
     }
     // CB auto-negotiates the ATT MTU during connection setup and exposes the
@@ -400,7 +399,7 @@ pub async fn connect_peer(
         pending_write: Mutex::new(PacketQueue::default()),
     });
     {
-        let mut g = connected_peers().lock().expect("connected_peers lock");
+        let mut g = connected_peers().lock_unpoisoned();
         g.insert(address.clone(), peer.clone());
     }
     Ok(peer)
@@ -411,8 +410,7 @@ pub async fn connect_peer(
 /// complete-packet admission path so overload cannot admit a partial packet.
 pub fn write_peer(address: &str, data: &[u8]) -> Result<(), String> {
     let peer = connected_peers()
-        .lock()
-        .expect("connected_peers lock")
+        .lock_unpoisoned()
         .get(address)
         .cloned()
         .ok_or_else(|| "peer not connected".to_string())?;
@@ -428,7 +426,7 @@ pub(crate) fn write_packet(peer: &Arc<ConnectedPeer>, data: &[u8]) -> Result<boo
 }
 
 fn enqueue_packet(peer: &ConnectedPeer, frames: Vec<Vec<u8>>) -> Result<bool, String> {
-    let mut q = peer.pending_write.lock().expect("pending_write lock");
+    let mut q = peer.pending_write.lock_unpoisoned();
     if !peer.online.load(Ordering::SeqCst) {
         return Err("peer offline".into());
     }
@@ -477,14 +475,15 @@ unsafe fn issue_write(peer: &ConnectedPeer, data: &[u8]) {
 /// Idempotent.
 pub fn disconnect_peer(address: &str) {
     let peer = {
-        let mut g = connected_peers().lock().expect("connected_peers lock");
+        let mut g = connected_peers().lock_unpoisoned();
         g.remove(address)
     };
     let Some(peer) = peer else {
         return;
     };
     peer.online.store(false, Ordering::SeqCst);
-    if let Ok(mut q) = peer.pending_write.lock() {
+    {
+        let mut q = peer.pending_write.lock_unpoisoned();
         *q = PacketQueue::default();
     }
     if let Some(manager_ptr) = crate::ble_central_apple::central_manager_ptr() {
@@ -503,21 +502,19 @@ pub fn disconnect_peer(address: &str) {
 }
 
 pub fn is_connected(address: &str) -> bool {
-    connected_peers()
-        .lock()
-        .map(|g| g.contains_key(address))
-        .unwrap_or(false)
+    connected_peers().lock_unpoisoned().contains_key(address)
 }
 
 pub fn disconnect_all() {
     let addrs: Vec<String> = {
-        let g = connected_peers().lock().expect("connected_peers lock");
+        let g = connected_peers().lock_unpoisoned();
         g.keys().cloned().collect()
     };
     for addr in addrs {
         disconnect_peer(&addr);
     }
-    if let Ok(mut g) = online_flags().lock() {
+    {
+        let mut g = online_flags().lock_unpoisoned();
         g.clear();
     }
 }
@@ -607,7 +604,7 @@ pub unsafe fn adopt_restored_peer(
 
     let online = Arc::new(AtomicBool::new(true));
     {
-        let mut g = online_flags().lock().expect("online_flags lock");
+        let mut g = online_flags().lock_unpoisoned();
         g.insert(address.clone(), online.clone());
     }
     let peer = Arc::new(ConnectedPeer {
@@ -625,7 +622,7 @@ pub unsafe fn adopt_restored_peer(
         pending_write: Mutex::new(PacketQueue::default()),
     });
     {
-        let mut g = connected_peers().lock().expect("connected_peers lock");
+        let mut g = connected_peers().lock_unpoisoned();
         g.insert(address.clone(), peer);
     }
     tracing::info!(
@@ -641,15 +638,12 @@ pub unsafe fn adopt_restored_peer(
 /// Log connected-peer and pending-write counts when the app resigns active.
 /// This hook does not change connection state or guarantee background delivery.
 pub fn on_app_will_resign_active() {
-    let connected = connected_peers().lock().map(|g| g.len()).unwrap_or(0);
+    let connected = connected_peers().lock_unpoisoned().len();
     let pending = connected_peers()
-        .lock()
-        .map(|g| {
-            g.values()
-                .map(|p| p.pending_write.lock().map(|q| q.len()).unwrap_or(0))
-                .sum::<usize>()
-        })
-        .unwrap_or(0);
+        .lock_unpoisoned()
+        .values()
+        .map(|p| p.pending_write.lock_unpoisoned().len())
+        .sum::<usize>();
     tracing::info!(
         target: "ble_trace",
         step = "apple_connect.foregrounding_inventory",
@@ -663,11 +657,8 @@ pub fn on_app_will_resign_active() {
 /// remaining discovery and connection counts.
 pub fn on_app_did_become_active() {
     prune_discovered();
-    let discovered_remaining = match discovered().lock() {
-        Ok(g) => g.len(),
-        Err(_) => 0,
-    };
-    let connected = connected_peers().lock().map(|g| g.len()).unwrap_or(0);
+    let discovered_remaining = discovered().lock_unpoisoned().len();
+    let connected = connected_peers().lock_unpoisoned().len();
     tracing::info!(
         target: "ble_trace",
         step = "apple_connect.foregrounded",
@@ -689,10 +680,7 @@ pub unsafe fn record_discovered(address: String, peripheral: *mut AnyObject) {
         // Survive the scan delegate's autorelease-pool drain.
         let _: *mut AnyObject = msg_send![peripheral, retain];
     }
-    let mut g = match discovered().lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
+    let mut g = discovered().lock_unpoisoned();
     let entry = DiscoveredEntry {
         peripheral: SendPtr(peripheral),
         seen_at: Instant::now(),
@@ -701,15 +689,12 @@ pub unsafe fn record_discovered(address: String, peripheral: *mut AnyObject) {
 }
 
 pub fn prune_discovered() {
-    let mut g = match discovered().lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
+    let mut g = discovered().lock_unpoisoned();
     g.retain(|_, e| e.seen_at.elapsed() < DISCOVERED_TTL);
 }
 
 fn take_discovered(address: &str) -> Option<*mut AnyObject> {
-    let mut g = discovered().lock().ok()?;
+    let mut g = discovered().lock_unpoisoned();
     let entry = g.remove(address)?;
     // Forget so DiscoveredEntry::drop doesn't release — caller now owns the
     // +1 retain from record_discovered.
@@ -727,24 +712,17 @@ pub fn on_did_fail_connect(address: &str, err: String) {
 }
 
 pub fn on_did_disconnect(address: &str, err: Option<String>) {
-    let removed = {
-        let mut g = match connected_peers().lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        g.remove(address)
-    };
+    let removed = { connected_peers().lock_unpoisoned().remove(address) };
     if let Some(peer) = removed {
         peer.online.store(false, Ordering::SeqCst);
     }
-    if let Ok(mut g) = online_flags().lock()
-        && let Some(flag) = g.remove(address)
-    {
+    if let Some(flag) = online_flags().lock_unpoisoned().remove(address) {
         flag.store(false, Ordering::SeqCst);
     }
 
     let classified = classify_disconnect_reason(err.as_deref());
-    if let Ok(mut g) = last_disconnect_reason().lock() {
+    {
+        let mut g = last_disconnect_reason().lock_unpoisoned();
         g.insert(address.to_string(), classified);
     }
 
@@ -774,18 +752,16 @@ pub fn on_did_disconnect(address: &str, err: Option<String>) {
 
 fn install_pending(address: &str, kind: CallbackKind) -> oneshot::Receiver<Result<(), String>> {
     let (tx, rx) = oneshot::channel();
-    let mut g = pending().lock().expect("pending lock");
+    let mut g = pending().lock_unpoisoned();
     g.insert((address.to_owned(), kind), tx);
     rx
 }
 
 fn resolve_pending(address: &str, kind: CallbackKind, result: Result<(), String>) {
     let tx = {
-        let mut g = match pending().lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        g.remove(&(address.to_owned(), kind))
+        pending()
+            .lock_unpoisoned()
+            .remove(&(address.to_owned(), kind))
     };
     if let Some(tx) = tx {
         let _ = tx.send(result);
@@ -946,16 +922,13 @@ fn peripheral_delegate_class() -> &'static AnyClass {
             if address.is_empty() {
                 return;
             }
-            let peer = connected_peers()
-                .lock()
-                .ok()
-                .and_then(|g| g.get(&address).cloned());
+            let peer = connected_peers().lock_unpoisoned().get(&address).cloned();
             if let Some(peer) = peer {
                 // Old delegates cannot drain a replacement connection's queue.
                 if peer.peripheral.0 != peripheral || peer.delegate.0 != _this {
                     return;
                 }
-                let mut q = peer.pending_write.lock().expect("pending_write lock");
+                let mut q = peer.pending_write.lock_unpoisoned();
                 drain_peer_queue(&peer, &mut q);
             }
         }
@@ -1213,7 +1186,7 @@ mod tests {
 
     #[test]
     fn pending_install_and_resolve_round_trip() {
-        let _ = pending().lock().unwrap().drain();
+        let _ = pending().lock_unpoisoned().drain();
         let mut rx = install_pending("test-addr", CallbackKind::Connect);
         resolve_pending("test-addr", CallbackKind::Connect, Ok(()));
         let got = rx.try_recv().unwrap();
@@ -1265,10 +1238,9 @@ mod tests {
 
     #[test]
     fn last_disconnect_reason_round_trip() {
-        let _ = last_disconnect_reason().lock().unwrap().drain();
+        let _ = last_disconnect_reason().lock_unpoisoned().drain();
         last_disconnect_reason()
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .insert("addr-x".into(), DisconnectReason::Rotation);
         let got = take_last_disconnect_reason("addr-x");
         assert_eq!(got, Some(DisconnectReason::Rotation));
