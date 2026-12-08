@@ -625,6 +625,10 @@ pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::payload: alloc::vec::Vec<u8>
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::result_tx: core::option::Option<tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_manager::LinkPacketSendReceipt, rns_runtime::link_manager::LinkSendError>>>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt::link_id: [u8; 16]
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt::payload: alloc::vec::Vec<u8>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt::result_tx: core::option::Option<tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_manager::LinkSendError>>>
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPayload
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPayload::auto_compress: bool
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPayload::link_id: [u8; 16]
@@ -805,6 +809,7 @@ pub fn rns_runtime::link_manager::LinkManager::send_channel_message(&mut self, &
 pub fn rns_runtime::link_manager::LinkManager::send_link_identify(&mut self, &[u8; 16]) -> core::result::Result<rns_runtime::link_manager::LinkPacketSendReceipt, rns_runtime::link_manager::LinkSendError>
 pub fn rns_runtime::link_manager::LinkManager::send_link_packet(&mut self, &[u8; 16], &[u8]) -> core::result::Result<rns_runtime::link_manager::LinkPacketSendReceipt, rns_runtime::link_manager::LinkSendError>
 pub async fn rns_runtime::link_manager::LinkManager::send_link_packet_best_effort(&mut self, &[u8; 16], &[u8]) -> core::result::Result<(rns_runtime::link_manager::LinkPacketSendReceipt, rns_transport::messages::LinkEndpointSendResult), rns_runtime::link_manager::LinkSendError>
+pub fn rns_runtime::link_manager::LinkManager::send_link_packet_without_receipt(&mut self, &[u8; 16], &[u8]) -> core::result::Result<tokio::sync::oneshot::Receiver<core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_manager::LinkSendError>>, rns_runtime::link_manager::LinkSendError>
 pub fn rns_runtime::link_manager::LinkManager::send_link_payload(&mut self, &[u8; 16], alloc::vec::Vec<u8>, bool) -> core::result::Result<rns_runtime::link_manager::LinkPayloadSendReceipt, rns_runtime::link_manager::LinkSendError>
 pub fn rns_runtime::link_manager::LinkManager::send_link_resource(&mut self, &[u8; 16], alloc::vec::Vec<u8>, bool) -> core::result::Result<rns_runtime::link_manager::LinkResourceSendReceipt, rns_runtime::link_manager::LinkSendError>
 pub fn rns_runtime::link_manager::LinkManager::set_accounting_event_channel(&mut self, tokio::sync::mpsc::unbounded::UnboundedSender<rns_runtime::link_manager::LinkManagerAccountingEvent>)
@@ -963,6 +968,11 @@ pub rns_runtime::link_session::LinkSessionResourceError::TooLarge
 pub rns_runtime::link_session::LinkSessionResourceError::TooLarge::max: usize
 pub rns_runtime::link_session::LinkSessionResourceError::TooLarge::size: u64
 pub rns_runtime::link_session::LinkSessionResourceError::TransportUnavailable
+pub enum rns_runtime::link_session::PacketAdmission
+pub rns_runtime::link_session::PacketAdmission::Dropped
+pub rns_runtime::link_session::PacketAdmission::Queued
+pub rns_runtime::link_session::PacketAdmission::Queued::depth: usize
+pub rns_runtime::link_session::PacketAdmission::Sent
 pub struct rns_runtime::link_session::LinkSession
 pub rns_runtime::link_session::LinkSession::events: tokio::sync::mpsc::bounded::Receiver<rns_runtime::link_session::LinkSessionEvent>
 pub rns_runtime::link_session::LinkSession::handle: rns_runtime::link_session::LinkSessionHandle
@@ -1016,6 +1026,7 @@ pub async fn rns_runtime::link_session::LinkSessionHandle::request(&self, &str, 
 pub async fn rns_runtime::link_session::LinkSessionHandle::request_with_options(&self, &str, rmpv::Value, rns_runtime::link_session::RequestOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::rtt(&self) -> f64
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::LinkSessionPacketReceipt, rns_runtime::link_session::LinkSessionError>
+pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_without_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource<S>(&self, S, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError> where S: rns_runtime::resource_source::ResourceSource + 'static
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource_bytes(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError>
 pub fn rns_runtime::link_session::LinkSessionHandle::watch_phy_stats(&self) -> tokio::sync::watch::Receiver<rns_link::link::LinkPhyStats>
@@ -1507,6 +1518,7 @@ pub async fn rns_runtime::link_session::LinkSessionHandle::request(&self, &str, 
 pub async fn rns_runtime::link_session::LinkSessionHandle::request_with_options(&self, &str, rmpv::Value, rns_runtime::link_session::RequestOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::rtt(&self) -> f64
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::LinkSessionPacketReceipt, rns_runtime::link_session::LinkSessionError>
+pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_without_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource<S>(&self, S, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError> where S: rns_runtime::resource_source::ResourceSource + 'static
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource_bytes(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError>
 pub fn rns_runtime::link_session::LinkSessionHandle::watch_phy_stats(&self) -> tokio::sync::watch::Receiver<rns_link::link::LinkPhyStats>

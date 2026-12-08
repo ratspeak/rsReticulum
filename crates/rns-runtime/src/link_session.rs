@@ -159,6 +159,80 @@ pub struct LinkSessionPacketReceipt {
     pub packet_hash: [u8; 32],
 }
 
+/// What the Link's endpoint did with a packet sent without a receipt
+/// (Python's `create_receipt=False`). Local admission only, never delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketAdmission {
+    /// Handed to the interface.
+    Sent,
+    /// Waiting in the Link's FIFO; `depth` counts this packet.
+    Queued { depth: usize },
+    /// Discarded because the Link's FIFO was full; the Link stays up.
+    Dropped,
+}
+
+/// Python `Transport.MAX_RECEIPTS`.
+const MAX_PENDING_PROOFS: usize = 1024;
+
+/// Sent packets awaiting a delivery proof, bounded as Python bounds receipts:
+/// at most [`MAX_PENDING_PROOFS`] (oldest culled) and each forgotten after
+/// the Link's proof timeout (`Packet.py` `PacketReceipt.timeout`). A proof
+/// for a forgotten packet is ignored, as Python ignores a culled receipt's.
+#[derive(Default)]
+pub(crate) struct PendingProofs {
+    sent_at: HashMap<[u8; 32], (Instant, Duration)>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl PendingProofs {
+    pub(crate) fn insert(&mut self, packet_hash: [u8; 32], now: Instant, timeout: Duration) {
+        self.expire(now);
+        if self.sent_at.insert(packet_hash, (now, timeout)).is_none() {
+            self.order.push_back(packet_hash);
+        }
+        while self.sent_at.len() > MAX_PENDING_PROOFS {
+            self.cull_oldest();
+        }
+        // Proven packets leave stale hashes in `order`; keep it proportional.
+        if self.order.len() > 4 * MAX_PENDING_PROOFS {
+            let sent_at = &self.sent_at;
+            self.order.retain(|hash| sent_at.contains_key(hash));
+        }
+    }
+
+    pub(crate) fn remove(&mut self, packet_hash: &[u8; 32]) -> bool {
+        self.sent_at.remove(packet_hash).is_some()
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while let Some(hash) = self.order.front() {
+            match self.sent_at.get(hash) {
+                None => {
+                    self.order.pop_front();
+                }
+                Some(&(sent, timeout)) if now.saturating_duration_since(sent) > timeout => {
+                    self.sent_at.remove(hash);
+                    self.order.pop_front();
+                }
+                Some(_) => break,
+            }
+        }
+    }
+
+    fn cull_oldest(&mut self) {
+        while let Some(hash) = self.order.pop_front() {
+            if self.sent_at.remove(&hash).is_some() {
+                return;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.sent_at.len()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkSessionResponse {
     pub request_id: [u8; 16],
@@ -586,6 +660,10 @@ enum LinkSessionCommand {
         payload: Vec<u8>,
         result_tx: oneshot::Sender<Result<LinkSessionPacketReceipt, LinkSessionError>>,
     },
+    SendPacketWithoutReceipt {
+        payload: Vec<u8>,
+        result_tx: oneshot::Sender<Result<PacketAdmission, LinkSessionError>>,
+    },
     Request {
         path: String,
         data: rmpv::Value,
@@ -870,7 +948,7 @@ struct SessionResources {
 }
 
 struct SessionActorState {
-    packets: HashSet<[u8; 32]>,
+    packets: PendingProofs,
     requests: HashMap<[u8; 16], PendingSessionRequest>,
     channel: LinkChannel,
     /// Python `Link.get_channel()`: set by the first channel command.
@@ -1099,6 +1177,29 @@ impl LinkSessionHandle {
         let (result_tx, result_rx) = oneshot::channel();
         self.command_tx
             .send(LinkSessionCommand::SendPacket { payload, result_tx })
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?;
+        result_rx
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?
+    }
+
+    /// Send a packet without a delivery receipt (Python's
+    /// `create_receipt=False`): nothing waits for its proof. Returns what the
+    /// Link's endpoint did with it, so a sender can pace on the FIFO.
+    pub async fn send_packet_without_receipt(
+        &self,
+        payload: Vec<u8>,
+    ) -> Result<PacketAdmission, LinkSessionError> {
+        if payload.len() > self.mdu {
+            return Err(LinkSessionError::PayloadTooLarge {
+                actual: payload.len(),
+                max: self.mdu,
+            });
+        }
+        let (result_tx, result_rx) = oneshot::channel();
+        self.command_tx
+            .send(LinkSessionCommand::SendPacketWithoutReceipt { payload, result_tx })
             .await
             .map_err(|_| LinkSessionError::SessionClosed)?;
         result_rx
@@ -1510,7 +1611,7 @@ async fn run_session_actor(
         link_and_channel;
     let link_id = link.link_id;
     let mut state = SessionActorState {
-        packets: HashSet::new(),
+        packets: PendingProofs::default(),
         requests: HashMap::new(),
         channel,
         channel_open: false,
@@ -1535,6 +1636,14 @@ async fn run_session_actor(
                             &mut state.packets,
                             payload,
                         ).await;
+                        let transport_failed = matches!(result, Err(LinkSessionError::TransportUnavailable));
+                        let _ = result_tx.send(result);
+                        if transport_failed {
+                            break LinkSessionCloseReason::TransportUnavailable;
+                        }
+                    }
+                    Some(LinkSessionCommand::SendPacketWithoutReceipt { payload, result_tx }) => {
+                        let result = send_unreceipted_packet(&transport_tx, &mut link, payload).await;
                         let transport_failed = matches!(result, Err(LinkSessionError::TransportUnavailable));
                         let _ = result_tx.send(result);
                         if transport_failed {
@@ -4468,7 +4577,7 @@ async fn send_application_packet(
     transport_tx: &mpsc::Sender<TransportMessage>,
     attached_interface: InterfaceId,
     link: &mut Link,
-    pending_packets: &mut HashSet<[u8; 32]>,
+    pending_packets: &mut PendingProofs,
     payload: Vec<u8>,
 ) -> Result<LinkSessionPacketReceipt, LinkSessionError> {
     // STALE is a recoverable Link state, not a closed transport. Application
@@ -4494,10 +4603,55 @@ async fn send_application_packet(
     let packet_hash = rns_wire::hash::packet_hash(&raw, rns_wire::flags::HeaderType::Header1);
     send_raw(transport_tx, attached_interface, link.link_id, raw).await?;
     link.record_tx(encrypted.len());
-    pending_packets.insert(packet_hash);
+    pending_packets.insert(packet_hash, Instant::now(), link.packet_proof_timeout());
     Ok(LinkSessionPacketReceipt {
         link_id: link.link_id,
         packet_hash,
+    })
+}
+
+async fn send_unreceipted_packet(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    link: &mut Link,
+    payload: Vec<u8>,
+) -> Result<PacketAdmission, LinkSessionError> {
+    if !matches!(link.state, LinkState::Active | LinkState::Stale) {
+        return Err(LinkSessionError::LinkNotActive);
+    }
+    if payload.len() > link.mdu {
+        return Err(LinkSessionError::PayloadTooLarge {
+            actual: payload.len(),
+            max: link.mdu,
+        });
+    }
+    let encrypted = link
+        .encrypt(&payload)
+        .map_err(|_| LinkSessionError::LinkCrypto)?;
+    let raw = build_data_packet(
+        link.link_id,
+        rns_wire::context::PacketContext::None,
+        &encrypted,
+    );
+    let admission = crate::link_endpoint::send_admitting(
+        transport_tx,
+        link.link_id,
+        LinkEndpointRole::Initiator,
+        raw,
+    )
+    .await
+    .map_err(|_| LinkSessionError::TransportUnavailable)?;
+    Ok(match admission {
+        rns_transport::messages::LinkEndpointSendResult::Queued { depth } => {
+            link.record_tx(encrypted.len());
+            PacketAdmission::Queued { depth }
+        }
+        rns_transport::messages::LinkEndpointSendResult::DroppedBackpressure => {
+            PacketAdmission::Dropped
+        }
+        _ => {
+            link.record_tx(encrypted.len());
+            PacketAdmission::Sent
+        }
     })
 }
 
@@ -5448,7 +5602,7 @@ mod tests {
         initiator.state = LinkState::Stale;
 
         let (transport_tx, mut transport_rx) = test_transport_channel(1);
-        let mut pending_packets = HashSet::new();
+        let mut pending_packets = PendingProofs::default();
         let receipt = send_application_packet(
             &transport_tx,
             7,
@@ -5490,7 +5644,7 @@ mod tests {
             rns_transport::messages::LinkEndpointSendResult::DroppedBackpressure,
             rns_transport::messages::LinkEndpointSendResult::Sent,
         ] {
-            let mut pending_packets = HashSet::new();
+            let mut pending_packets = PendingProofs::default();
             let send = send_application_packet(
                 &transport_tx,
                 7,
@@ -5511,7 +5665,7 @@ mod tests {
         }
 
         let (transport_tx, mut transport_rx) = mpsc::channel(1);
-        let mut pending_packets = HashSet::new();
+        let mut pending_packets = PendingProofs::default();
         let send = send_application_packet(
             &transport_tx,
             7,
@@ -5536,6 +5690,132 @@ mod tests {
             matches!(sent, Err(LinkSessionError::TransportUnavailable)),
             "a lost interface still ends the session: {sent:?}"
         );
+    }
+
+    #[test]
+    fn pending_proofs_are_bounded_like_python_receipts() {
+        let start = Instant::now();
+        let timeout = Duration::from_secs(6);
+        let hash = |n: u32| {
+            let mut h = [0u8; 32];
+            h[..4].copy_from_slice(&n.to_be_bytes());
+            h
+        };
+
+        // At most MAX_RECEIPTS: the oldest is culled, and its late proof ignored.
+        let mut proofs = PendingProofs::default();
+        for n in 0..(MAX_PENDING_PROOFS as u32 + 10) {
+            proofs.insert(hash(n), start, timeout);
+        }
+        assert_eq!(proofs.len(), MAX_PENDING_PROOFS);
+        assert!(!proofs.remove(&hash(0)), "culled receipt");
+        assert!(proofs.remove(&hash(10)));
+
+        // Each expires after the Link's proof timeout.
+        let mut proofs = PendingProofs::default();
+        proofs.insert(hash(1), start, timeout);
+        proofs.insert(hash(2), start + Duration::from_secs(5), timeout);
+        proofs.insert(hash(3), start + Duration::from_secs(7), timeout);
+        assert!(!proofs.remove(&hash(1)), "expired receipt");
+        assert!(proofs.remove(&hash(2)));
+
+        // A long Link that never gets proofs stays bounded (500,000 sends).
+        let mut proofs = PendingProofs::default();
+        for n in 0..500_000u32 {
+            proofs.insert(
+                hash(n),
+                start + Duration::from_millis(u64::from(n)),
+                timeout,
+            );
+            if n % 2 == 0 {
+                proofs.remove(&hash(n));
+            }
+        }
+        assert!(proofs.len() <= MAX_PENDING_PROOFS);
+        assert!(proofs.order.len() <= 4 * MAX_PENDING_PROOFS + 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_without_proofs_keeps_a_bounded_pending_set() {
+        let destination_hash = [0xBB; 16];
+        let server_signing = Ed25519PrivateKey::generate();
+        let server_public = server_signing.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut responder, proof_data) =
+            Link::new_responder(&request_data, &server_signing, destination_hash, 1).unwrap();
+        let rtt_data = initiator
+            .validate_proof(&proof_data, &server_public, &server_public.to_bytes())
+            .unwrap();
+        responder.receive_rtt_packet(&rtt_data).unwrap();
+
+        let (transport_tx, mut transport_rx) = test_transport_channel(64);
+        let drain = tokio::spawn(async move { while transport_rx.recv().await.is_some() {} });
+        let mut pending = PendingProofs::default();
+        for _ in 0..(MAX_PENDING_PROOFS + 500) {
+            send_application_packet(
+                &transport_tx,
+                7,
+                &mut initiator,
+                &mut pending,
+                b"x".to_vec(),
+            )
+            .await
+            .unwrap();
+        }
+        // Bounded by count, and here mostly by time: a fresh in-memory Link's
+        // proof timeout is a few milliseconds.
+        assert!(pending.len() <= MAX_PENDING_PROOFS, "{}", pending.len());
+        drop(transport_tx);
+        drain.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_packet_without_receipt_reports_its_admission() {
+        let destination_hash = [0xBA; 16];
+        let server_signing = Ed25519PrivateKey::generate();
+        let server_public = server_signing.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut responder, proof_data) =
+            Link::new_responder(&request_data, &server_signing, destination_hash, 1).unwrap();
+        let rtt_data = initiator
+            .validate_proof(&proof_data, &server_public, &server_public.to_bytes())
+            .unwrap();
+        responder.receive_rtt_packet(&rtt_data).unwrap();
+
+        use rns_transport::messages::{LinkEndpointSendResult as R, LinkEndpointTerminalReason};
+        let (transport_tx, mut transport_rx) = mpsc::channel(1);
+        for (answer, expected) in [
+            (R::Sent, Ok(PacketAdmission::Sent)),
+            (
+                R::Queued { depth: 3 },
+                Ok(PacketAdmission::Queued { depth: 3 }),
+            ),
+            (R::DroppedBackpressure, Ok(PacketAdmission::Dropped)),
+            (
+                R::Terminated(LinkEndpointTerminalReason::InterfaceClosed),
+                Err(LinkSessionError::TransportUnavailable),
+            ),
+        ] {
+            let send = send_unreceipted_packet(&transport_tx, &mut initiator, b"datagram".to_vec());
+            let reply = async {
+                match transport_rx.recv().await.unwrap() {
+                    TransportMessage::SendLinkEndpoint {
+                        request, result_tx, ..
+                    } => {
+                        let (_, offset) =
+                            rns_wire::header::PacketHeader::unpack(&request.raw).unwrap();
+                        assert_eq!(
+                            responder.decrypt(&request.raw[offset..]).unwrap(),
+                            b"datagram"
+                        );
+                        let _ = result_tx.send(answer);
+                    }
+                    other => panic!("unexpected transport message: {other:?}"),
+                }
+            };
+            let (sent, ()) = tokio::join!(send, reply);
+            assert_eq!(format!("{sent:?}"), format!("{expected:?}"), "{answer:?}");
+        }
     }
 
     #[tokio::test]

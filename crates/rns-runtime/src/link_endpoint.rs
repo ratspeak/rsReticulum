@@ -112,6 +112,8 @@ pub(crate) struct PendingLinkEndpointSend {
     pub(crate) final_unbind: bool,
     /// Ordinary packet proof clock to arm only after endpoint acceptance.
     pub(crate) packet_proof_hash: Option<[u8; 32]>,
+    /// Caller of a send without a receipt, answered with the admission.
+    pub(crate) admission: Option<crate::link_manager::AdmissionReply>,
     pub(crate) result_rx: oneshot::Receiver<LinkEndpointSendResult>,
 }
 
@@ -404,6 +406,19 @@ pub(crate) async fn send(
     role: LinkEndpointRole,
     raw: Bytes,
 ) -> Result<(), LinkEndpointError> {
+    send_admitting(transport_tx, link_id, role, raw)
+        .await
+        .map(|_| ())
+}
+
+/// [`send`], returning the FIFO's admission: `Sent`, `Queued` or
+/// `DroppedBackpressure`. Anything else is an error.
+pub(crate) async fn send_admitting(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    link_id: [u8; 16],
+    role: LinkEndpointRole,
+    raw: Bytes,
+) -> Result<LinkEndpointSendResult, LinkEndpointError> {
     let (result_tx, result_rx) = oneshot::channel();
     transport_tx
         .send(TransportMessage::SendLinkEndpoint {
@@ -421,12 +436,14 @@ pub(crate) async fn send(
         .await
         .map_err(|_| LinkEndpointError::TransportUnavailable)?
     {
-        LinkEndpointSendResult::Sent | LinkEndpointSendResult::Queued { .. } => Ok(()),
+        result @ (LinkEndpointSendResult::Sent | LinkEndpointSendResult::Queued { .. }) => {
+            Ok(result)
+        }
         // Python's `Packet.send` reports success when the interface drops the
         // frame; Link-level retransmission recovers reliable traffic.
         LinkEndpointSendResult::DroppedBackpressure => {
             tracing::debug!(link_id = %hex::encode(link_id), "Link FIFO full, packet dropped");
-            Ok(())
+            Ok(LinkEndpointSendResult::DroppedBackpressure)
         }
         result => Err(LinkEndpointError::Send(result)),
     }
@@ -495,6 +512,7 @@ pub(crate) fn send_message(
             role,
             final_unbind: false,
             packet_proof_hash: None,
+            admission: None,
             result_rx,
         },
     )
@@ -521,6 +539,7 @@ pub(crate) fn send_and_unbind_message(
             role,
             final_unbind: true,
             packet_proof_hash: None,
+            admission: None,
             result_rx,
         },
     )
