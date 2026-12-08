@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `rnsd-rs --exampleconfig` shows `hop_limiter` in a `[filter]` section, where it takes effect. A `hop_limiter` under `[reticulum]` still has no effect, as in Python Reticulum, and now logs a warning.
+
 ## 1.5.2 - 2026-12-08
 
 - An incoming Resource refuses parts beyond its advertised transfer size, so a peer can no longer send MTU-sized parts for a small advertisement and fill memory.
