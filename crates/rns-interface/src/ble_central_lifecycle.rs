@@ -12,7 +12,6 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AdvertisedProtocol {
     Ratspeak,
-    Columba,
 }
 
 /// `identifier` is a platform-provided scan identifier, such as an Apple UUID
@@ -26,19 +25,11 @@ pub struct DiscoveryEvent {
     pub seen_at: Instant,
 }
 
-/// Classify ad services. Ratspeak beats Columba when both advertised.
-pub fn classify_protocol(
-    services: &[Uuid],
-    ratspeak_uuid: Uuid,
-    columba_uuid: Uuid,
-) -> Option<AdvertisedProtocol> {
-    if services.contains(&ratspeak_uuid) {
-        Some(AdvertisedProtocol::Ratspeak)
-    } else if services.contains(&columba_uuid) {
-        Some(AdvertisedProtocol::Columba)
-    } else {
-        None
-    }
+/// Classify ad services: a peer is one only if it advertises our service.
+pub fn classify_protocol(services: &[Uuid], ratspeak_uuid: Uuid) -> Option<AdvertisedProtocol> {
+    services
+        .contains(&ratspeak_uuid)
+        .then_some(AdvertisedProtocol::Ratspeak)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -422,52 +413,26 @@ mod tests {
     fn ratspeak_uuid() -> Uuid {
         Uuid::from_u128(0x13370001_c7cb_4de2_98de_5d87fa06443d)
     }
-    fn columba_uuid() -> Uuid {
-        Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e3)
-    }
     fn unrelated_uuid() -> Uuid {
         Uuid::from_u128(0xdead_dead_dead_dead_dead_dead_dead_dead)
     }
 
     #[test]
-    fn classify_picks_ratspeak_over_columba_when_both_advertised() {
-        let services = vec![ratspeak_uuid(), columba_uuid()];
-        let got = classify_protocol(&services, ratspeak_uuid(), columba_uuid());
+    fn classify_returns_ratspeak_when_advertised() {
+        let services = vec![unrelated_uuid(), ratspeak_uuid()];
+        let got = classify_protocol(&services, ratspeak_uuid());
         assert_eq!(got, Some(AdvertisedProtocol::Ratspeak));
     }
 
     #[test]
-    fn classify_returns_ratspeak_when_only_ratspeak_present() {
-        let services = vec![ratspeak_uuid()];
-        let got = classify_protocol(&services, ratspeak_uuid(), columba_uuid());
-        assert_eq!(got, Some(AdvertisedProtocol::Ratspeak));
-    }
-
-    #[test]
-    fn classify_returns_columba_when_only_columba_present() {
-        let services = vec![columba_uuid()];
-        let got = classify_protocol(&services, ratspeak_uuid(), columba_uuid());
-        assert_eq!(got, Some(AdvertisedProtocol::Columba));
-    }
-
-    #[test]
-    fn classify_returns_none_when_neither_present() {
-        let services = vec![unrelated_uuid()];
-        let got = classify_protocol(&services, ratspeak_uuid(), columba_uuid());
-        assert_eq!(got, None);
-    }
-
-    #[test]
-    fn classify_returns_none_on_empty_ad() {
-        let got = classify_protocol(&[], ratspeak_uuid(), columba_uuid());
-        assert_eq!(got, None);
-    }
-
-    #[test]
-    fn classify_ignores_unrelated_services_mixed_in() {
-        let services = vec![unrelated_uuid(), columba_uuid(), unrelated_uuid()];
-        let got = classify_protocol(&services, ratspeak_uuid(), columba_uuid());
-        assert_eq!(got, Some(AdvertisedProtocol::Columba));
+    fn classify_ignores_other_services_and_empty_ads() {
+        // Columba's service, which is no longer recognised.
+        let columba = Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e3);
+        assert_eq!(
+            classify_protocol(&[columba, unrelated_uuid()], ratspeak_uuid()),
+            None
+        );
+        assert_eq!(classify_protocol(&[], ratspeak_uuid()), None);
     }
 
     #[test]

@@ -222,7 +222,6 @@ pub fn rns_interface::ble_central_apple_connect::take_last_disconnect_reason(&st
 pub fn rns_interface::ble_central_apple_connect::write_peer(&str, &[u8]) -> core::result::Result<(), alloc::string::String>
 pub mod rns_interface::ble_central_lifecycle
 pub enum rns_interface::ble_central_lifecycle::AdvertisedProtocol
-pub rns_interface::ble_central_lifecycle::AdvertisedProtocol::Columba
 pub rns_interface::ble_central_lifecycle::AdvertisedProtocol::Ratspeak
 pub enum rns_interface::ble_central_lifecycle::CentralEvent
 pub rns_interface::ble_central_lifecycle::CentralEvent::FatalError
@@ -268,7 +267,7 @@ pub rns_interface::ble_central_lifecycle::DiscoveryEvent::protocol: rns_interfac
 pub rns_interface::ble_central_lifecycle::DiscoveryEvent::rssi: i16
 pub rns_interface::ble_central_lifecycle::DiscoveryEvent::seen_at: std::time::Instant
 pub rns_interface::ble_central_lifecycle::DiscoveryEvent::services: alloc::vec::Vec<uuid::Uuid>
-pub fn rns_interface::ble_central_lifecycle::classify_protocol(&[uuid::Uuid], uuid::Uuid, uuid::Uuid) -> core::option::Option<rns_interface::ble_central_lifecycle::AdvertisedProtocol>
+pub fn rns_interface::ble_central_lifecycle::classify_protocol(&[uuid::Uuid], uuid::Uuid) -> core::option::Option<rns_interface::ble_central_lifecycle::AdvertisedProtocol>
 pub fn rns_interface::ble_central_lifecycle::transition(rns_interface::ble_central_lifecycle::CentralState, &rns_interface::ble_central_lifecycle::CentralEvent) -> core::result::Result<rns_interface::ble_central_lifecycle::CentralState, rns_interface::ble_central_lifecycle::CentralTransitionError>
 pub mod rns_interface::ble_peer
 pub enum rns_interface::ble_peer::BlePeerEvent
@@ -302,7 +301,6 @@ pub rns_interface::ble_peer::FragmentType::End = 3
 pub rns_interface::ble_peer::FragmentType::Lone = 0
 pub rns_interface::ble_peer::FragmentType::Start = 1
 pub enum rns_interface::ble_peer::PeerProtocol
-pub rns_interface::ble_peer::PeerProtocol::Columba
 pub rns_interface::ble_peer::PeerProtocol::Ratspeak
 pub enum rns_interface::ble_peer::PeerState
 pub rns_interface::ble_peer::PeerState::BluetoothOff
@@ -325,10 +323,6 @@ impl rns_interface::ble_peer::BlePeerConfig
 pub fn rns_interface::ble_peer::BlePeerConfig::new(&str, alloc::vec::Vec<u8>) -> Self
 pub const rns_interface::ble_peer::ANTI_LOOP_TTL: core::time::Duration
 pub const rns_interface::ble_peer::BLE_FRAGMENT_PACING: core::time::Duration
-pub const rns_interface::ble_peer::COLUMBA_ID_UUID: uuid::Uuid
-pub const rns_interface::ble_peer::COLUMBA_RX_UUID: uuid::Uuid
-pub const rns_interface::ble_peer::COLUMBA_SERVICE_UUID: uuid::Uuid
-pub const rns_interface::ble_peer::COLUMBA_TX_UUID: uuid::Uuid
 pub const rns_interface::ble_peer::FRAGMENT_TIMEOUT: core::time::Duration
 pub const rns_interface::ble_peer::KEEPALIVE_INTERVAL: core::time::Duration
 pub const rns_interface::ble_peer::KEEPALIVE_MAX_MISSES: u32

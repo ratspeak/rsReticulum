@@ -7,7 +7,7 @@
 use crate::ble_central_lifecycle::{
     CentralEvent, CentralLifecycle, CentralState, DiscoveryEvent, classify_protocol,
 };
-use crate::ble_peer::{COLUMBA_SERVICE_UUID, RATSPEAK_SERVICE_UUID};
+use crate::ble_peer::RATSPEAK_SERVICE_UUID;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
 use objc2::{msg_send, sel};
@@ -550,8 +550,7 @@ fn get_delegate_class() -> &'static AnyClass {
                 return;
             }
             let services = unsafe { extract_advertised_services(ad_data) };
-            let classified =
-                classify_protocol(&services, RATSPEAK_SERVICE_UUID, COLUMBA_SERVICE_UUID);
+            let classified = classify_protocol(&services, RATSPEAK_SERVICE_UUID);
             tracing::debug!(
                 target: "ble_trace",
                 step = "central.discover",

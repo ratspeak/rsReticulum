@@ -18,10 +18,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::ble_peer::{
-    COLUMBA_RX_UUID, COLUMBA_SERVICE_UUID, COLUMBA_TX_UUID, PeerProtocol, RATSPEAK_RX_UUID,
-    RATSPEAK_SERVICE_UUID, RATSPEAK_TX_UUID,
-};
+use crate::ble_peer::{PeerProtocol, RATSPEAK_RX_UUID, RATSPEAK_SERVICE_UUID, RATSPEAK_TX_UUID};
 
 /// Deadline for the connect callback. On timeout, partial connection state
 /// is cancelled and released.
@@ -258,7 +255,6 @@ pub async fn connect_peer(
     // Step 2: setDelegate, then discoverServices for the target only.
     let target_service_uuid = match protocol {
         PeerProtocol::Ratspeak => RATSPEAK_SERVICE_UUID,
-        PeerProtocol::Columba => COLUMBA_SERVICE_UUID,
     };
     // install_pending must run BEFORE the CB call so a fast-path callback
     // (cached service data) can't race ahead of its own entry.
@@ -294,7 +290,6 @@ pub async fn connect_peer(
     // Step 3: discoverCharacteristics for rx + tx UUIDs.
     let (rx_uuid, tx_uuid) = match protocol {
         PeerProtocol::Ratspeak => (RATSPEAK_RX_UUID, RATSPEAK_TX_UUID),
-        PeerProtocol::Columba => (COLUMBA_RX_UUID, COLUMBA_TX_UUID),
     };
     let rx = install_pending(&address, CallbackKind::Chars);
     autoreleasepool(|_| unsafe {
@@ -554,12 +549,10 @@ pub unsafe fn adopt_restored_peer(
                 RATSPEAK_RX_UUID,
                 RATSPEAK_TX_UUID,
             )
-        } else if let Some(s) = find_service(peripheral, COLUMBA_SERVICE_UUID) {
-            (s, PeerProtocol::Columba, COLUMBA_RX_UUID, COLUMBA_TX_UUID)
         } else {
             let _: () = msg_send![peripheral, release];
             return Err(format!(
-                "adopt_restored_peer: peripheral {address} has no Ratspeak or Columba service"
+                "adopt_restored_peer: peripheral {address} has no Ratspeak service"
             ));
         }
     };

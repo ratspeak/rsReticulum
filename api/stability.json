@@ -78,8 +78,8 @@
       "tier": "candidate-stable",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-interface.txt",
-      "itemCount": 1590,
-      "sha256": "e8410a0c94aac8799082edb59a70a8ed26a85aab2175c916d2bdcb3509959b69"
+      "itemCount": 1584,
+      "sha256": "f097cd560f469c08360b5f0292dfd84a3dcfaa63fe56835bf3d360b894711d78"
     },
     {
       "name": "rns-runtime",
@@ -484,7 +484,14 @@
         "pub rns_interface::rnode_multi::SubInterfaceConfig::st_alock: core::option::Option<f32>",
         "pub rns_interface::rnode_multi::SubInterfaceConfig::tx_power: u8",
         "pub rns_interface::tcp::TcpServerConfig::listen_ip: alloc::string::String",
-        "pub type rns_interface::auto::McastAddrType::Err = alloc::string::String"
+        "pub type rns_interface::auto::McastAddrType::Err = alloc::string::String",
+        "pub const rns_interface::ble_peer::COLUMBA_ID_UUID: uuid::Uuid",
+        "pub const rns_interface::ble_peer::COLUMBA_RX_UUID: uuid::Uuid",
+        "pub const rns_interface::ble_peer::COLUMBA_SERVICE_UUID: uuid::Uuid",
+        "pub const rns_interface::ble_peer::COLUMBA_TX_UUID: uuid::Uuid",
+        "pub fn rns_interface::ble_central_lifecycle::classify_protocol(&[uuid::Uuid], uuid::Uuid, uuid::Uuid) -> core::option::Option<rns_interface::ble_central_lifecycle::AdvertisedProtocol>",
+        "pub rns_interface::ble_central_lifecycle::AdvertisedProtocol::Columba",
+        "pub rns_interface::ble_peer::PeerProtocol::Columba"
       ],
       "rns-runtime": [
         "impl core::ops::drop::Drop for rns_runtime::buffer_stream::LinkSessionBufferReader",

@@ -2,17 +2,11 @@
 //! optional peripheral (advertiser/GATT server) role. Peripheral startup
 //! failure leaves the central role running.
 //!
-//! ## Dual-service GATT
+//! ## GATT
 //!
-//! ### Ratspeak (primary)
 //! - Service: `13370001-c7cb-4de2-98de-5d87fa06443d`
 //! - RX:      `13370002-…` (peer writes here)
 //! - TX:      `13370003-…` (peer subscribes to notifications)
-//!
-//! ### Columba (cross-app compat)
-//! - Service: `37145b00-442d-4a94-917f-8f42c5da28e3`
-//! - RX:      `…28e5` (peer writes here)
-//! - TX:      `…28e4` (peer subscribes to notifications)
 //!
 //! Peer identity binds only from directly-originated, signature-verified LXMF
 //! delivery announces. There is no ID characteristic: a statically readable
@@ -52,12 +46,6 @@ pub const RATSPEAK_SERVICE_UUID: Uuid = Uuid::from_u128(0x13370001_c7cb_4de2_98d
 pub const RATSPEAK_RX_UUID: Uuid = Uuid::from_u128(0x13370002_c7cb_4de2_98de_5d87fa06443d);
 pub const RATSPEAK_TX_UUID: Uuid = Uuid::from_u128(0x13370003_c7cb_4de2_98de_5d87fa06443d);
 pub const RATSPEAK_ID_UUID: Uuid = Uuid::from_u128(0x13370004_c7cb_4de2_98de_5d87fa06443d);
-
-// Same shape with different UUIDs.
-pub const COLUMBA_SERVICE_UUID: Uuid = Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e3);
-pub const COLUMBA_TX_UUID: Uuid = Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e4);
-pub const COLUMBA_RX_UUID: Uuid = Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e5);
-pub const COLUMBA_ID_UUID: Uuid = Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e6);
 
 pub const MAX_PEERS: usize = 7;
 /// Maximum accepted fragment count in a received header. This bounds the
@@ -464,7 +452,6 @@ pub struct BlePeer {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PeerProtocol {
     Ratspeak,
-    Columba,
 }
 
 /// Surfaces as `ble_peer_*` events for embedding UIs.
@@ -950,7 +937,7 @@ fn prune_reassembly(reassembly: &mut FragmentReassembly) {
 /// parse is empirically eventually-consistent: the same iOS RPA can yield
 /// services_count=1 in one 3s scan window and 0 in the next, even when iOS
 /// is broadcasting continuously. Once we've classified an address as
-/// Ratspeak/Columba, remembering it for a TTL > the inter-scan gap means a
+/// a Ratspeak peer, remembering it for a TTL > the inter-scan gap means a
 /// flaky parse on the next sighting doesn't kick the peer out of recognition.
 /// 60s is comfortably less than iOS's ~15-minute RPA rotation window, so
 /// stale entries can't false-positive a different device.
@@ -958,34 +945,32 @@ fn prune_reassembly(reassembly: &mut FragmentReassembly) {
 const RECENT_PEER_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(all(feature = "ble", not(any(target_os = "ios", target_os = "macos"))))]
-fn recent_ratspeak_cache() -> &'static std::sync::Mutex<HashMap<String, (Instant, PeerProtocol)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Instant, PeerProtocol)>>> =
+fn recent_ratspeak_cache() -> &'static std::sync::Mutex<HashMap<String, Instant>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Instant>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 #[cfg(all(feature = "ble", not(any(target_os = "ios", target_os = "macos"))))]
-fn recent_ratspeak_remember(address: &str, protocol: PeerProtocol) {
+fn recent_ratspeak_remember(address: &str) {
     if let Ok(mut cache) = recent_ratspeak_cache().lock() {
-        cache.insert(address.to_string(), (Instant::now(), protocol));
+        cache.insert(address.to_string(), Instant::now());
     }
 }
 
 #[cfg(all(feature = "ble", not(any(target_os = "ios", target_os = "macos"))))]
-fn recent_ratspeak_lookup(address: &str) -> Option<PeerProtocol> {
-    let cache = recent_ratspeak_cache().lock().ok()?;
-    let (seen_at, protocol) = cache.get(address)?;
-    if seen_at.elapsed() < RECENT_PEER_TTL {
-        Some(*protocol)
-    } else {
-        None
-    }
+fn recent_ratspeak_seen(address: &str) -> bool {
+    recent_ratspeak_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(address).copied())
+        .is_some_and(|seen_at| seen_at.elapsed() < RECENT_PEER_TTL)
 }
 
 #[cfg(all(feature = "ble", not(any(target_os = "ios", target_os = "macos"))))]
 fn recent_ratspeak_prune() {
     if let Ok(mut cache) = recent_ratspeak_cache().lock() {
-        cache.retain(|_, (t, _)| t.elapsed() < RECENT_PEER_TTL);
+        cache.retain(|_, seen_at| seen_at.elapsed() < RECENT_PEER_TTL);
     }
 }
 
@@ -993,7 +978,7 @@ fn recent_ratspeak_prune() {
 // (btleplug doesn't expose it, so peers "disappear" after a couple minutes).
 // Linux/Windows/Android stay on btleplug.
 
-/// Scan for BLE mesh peers advertising Ratspeak or Columba.
+/// Scan for BLE mesh peers advertising the Ratspeak service.
 ///
 /// On non-Apple platforms this creates a btleplug adapter for a one-off scan.
 /// Scan-then-connect callers should use `scan_mesh_peers_shared` and pass the
@@ -1077,21 +1062,11 @@ pub async fn scan_mesh_peers_shared(
         // succeeds when `services` is empty. Check both.
         let saw_ratspeak_now = props.services.contains(&RATSPEAK_SERVICE_UUID)
             || props.service_data.contains_key(&RATSPEAK_SERVICE_UUID);
-        let saw_columba_now = props.services.contains(&COLUMBA_SERVICE_UUID)
-            || props.service_data.contains_key(&COLUMBA_SERVICE_UUID);
-
-        if saw_ratspeak_now || saw_columba_now {
-            let proto = if saw_ratspeak_now {
-                PeerProtocol::Ratspeak
-            } else {
-                PeerProtocol::Columba
-            };
-            recent_ratspeak_remember(&address_str, proto);
+        if saw_ratspeak_now {
+            recent_ratspeak_remember(&address_str);
         }
-        let cached = recent_ratspeak_lookup(&address_str);
-        let saw_ratspeak = saw_ratspeak_now || cached == Some(PeerProtocol::Ratspeak);
-        let saw_columba = saw_columba_now || cached == Some(PeerProtocol::Columba);
-        let from_cache = !saw_ratspeak_now && !saw_columba_now && cached.is_some();
+        let from_cache = !saw_ratspeak_now && recent_ratspeak_seen(&address_str);
+        let saw_ratspeak = saw_ratspeak_now || from_cache;
 
         tracing::info!(
             target: "ble_trace",
@@ -1101,7 +1076,6 @@ pub async fn scan_mesh_peers_shared(
             services_count = props.services.len(),
             service_data_keys = props.service_data.len(),
             saw_ratspeak,
-            saw_columba,
             from_cache,
             local_name = ?props.local_name,
             "BLE scan peripheral seen"
@@ -1109,7 +1083,7 @@ pub async fn scan_mesh_peers_shared(
 
         // No RSSI floor — see the comment above where `rssi` is
         // captured. The UUID match below is the only connection gate.
-        if !saw_ratspeak && !saw_columba {
+        if !saw_ratspeak {
             continue;
         }
 
@@ -1118,11 +1092,7 @@ pub async fn scan_mesh_peers_shared(
             identity_hash: String::new(),
             ble_address: address_str,
             rssi,
-            protocol: if saw_ratspeak {
-                PeerProtocol::Ratspeak
-            } else {
-                PeerProtocol::Columba
-            },
+            protocol: PeerProtocol::Ratspeak,
             connected: false,
         });
     }
@@ -1134,7 +1104,7 @@ pub async fn scan_mesh_peers_shared(
 async fn apple_scan_mesh_peers(timeout_secs: u64) -> Result<Vec<BlePeer>, String> {
     use crate::ble_central_apple;
 
-    let services = vec![RATSPEAK_SERVICE_UUID, COLUMBA_SERVICE_UUID];
+    let services = vec![RATSPEAK_SERVICE_UUID];
     let mut rx = ble_central_apple::start_scan(services).await?;
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
@@ -1164,8 +1134,7 @@ async fn apple_scan_mesh_peers(timeout_secs: u64) -> Result<Vec<BlePeer>, String
     Ok(peers)
 }
 
-/// Drops weaker-than-[`MIN_RSSI`]; keeps strongest RSSI per peer; upgrades
-/// Columba → Ratspeak but never the reverse. Used by Apple's
+/// Drops weaker-than-[`MIN_RSSI`]; keeps strongest RSSI per peer. Used by Apple's
 /// `apple_scan_mesh_peers` (Apple-only) and by `sighting_tests` (all
 /// platforms when `cfg(test, feature = "ble")`); on a Linux/Windows
 /// release build neither caller is compiled, so the compiler reports
@@ -1183,15 +1152,11 @@ fn merge_sighting(
     }
     let protocol = match event.protocol {
         AdvertisedProtocol::Ratspeak => PeerProtocol::Ratspeak,
-        AdvertisedProtocol::Columba => PeerProtocol::Columba,
     };
     seen.entry(event.identifier.clone())
         .and_modify(|p| {
             if event.rssi > p.rssi {
                 p.rssi = event.rssi;
-            }
-            if matches!(protocol, PeerProtocol::Ratspeak) {
-                p.protocol = PeerProtocol::Ratspeak;
             }
         })
         .or_insert_with(|| BlePeer {
@@ -1321,59 +1286,6 @@ mod sighting_tests {
     }
 
     #[test]
-    fn columba_upgrades_to_ratspeak_when_both_seen() {
-        let mut seen = HashMap::new();
-        merge_sighting(
-            &mut seen,
-            mk(
-                "AABB",
-                -60,
-                AdvertisedProtocol::Columba,
-                vec![COLUMBA_SERVICE_UUID],
-            ),
-        );
-        assert_eq!(seen.get("AABB").unwrap().protocol, PeerProtocol::Columba);
-        merge_sighting(
-            &mut seen,
-            mk(
-                "AABB",
-                -60,
-                AdvertisedProtocol::Ratspeak,
-                vec![RATSPEAK_SERVICE_UUID],
-            ),
-        );
-        assert_eq!(
-            seen.get("AABB").unwrap().protocol,
-            PeerProtocol::Ratspeak,
-            "full Ratspeak protocol must win once advertised"
-        );
-    }
-
-    #[test]
-    fn ratspeak_does_not_downgrade_to_columba() {
-        let mut seen = HashMap::new();
-        merge_sighting(
-            &mut seen,
-            mk(
-                "AABB",
-                -60,
-                AdvertisedProtocol::Ratspeak,
-                vec![RATSPEAK_SERVICE_UUID],
-            ),
-        );
-        merge_sighting(
-            &mut seen,
-            mk(
-                "AABB",
-                -60,
-                AdvertisedProtocol::Columba,
-                vec![COLUMBA_SERVICE_UUID],
-            ),
-        );
-        assert_eq!(seen.get("AABB").unwrap().protocol, PeerProtocol::Ratspeak);
-    }
-
-    #[test]
     fn distinct_peers_each_get_their_own_entry() {
         let mut seen = HashMap::new();
         merge_sighting(
@@ -1390,13 +1302,13 @@ mod sighting_tests {
             mk(
                 "CCDD",
                 -70,
-                AdvertisedProtocol::Columba,
-                vec![COLUMBA_SERVICE_UUID],
+                AdvertisedProtocol::Ratspeak,
+                vec![RATSPEAK_SERVICE_UUID],
             ),
         );
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen.get("AABB").unwrap().protocol, PeerProtocol::Ratspeak);
-        assert_eq!(seen.get("CCDD").unwrap().protocol, PeerProtocol::Columba);
+        assert_eq!(seen.get("AABB").unwrap().rssi, -55);
+        assert_eq!(seen.get("CCDD").unwrap().rssi, -70);
     }
 
     #[test]
@@ -1631,8 +1543,7 @@ mod apple_peripheral {
     /// previously-backgrounded GATT subscriptions.
     const PERIPHERAL_RESTORE_ID: &str = "org.ratspeak.ios.peripheral";
 
-    /// Ratspeak primary + Columba compat.
-    const EXPECTED_SERVICE_COUNT: usize = 2;
+    const EXPECTED_SERVICE_COUNT: usize = 1;
 
     /// Reset on each start/stop so cycles don't leak stale acks.
     static SERVICES_ADDED_COUNT: std::sync::atomic::AtomicUsize =
@@ -1725,9 +1636,8 @@ mod apple_peripheral {
         SUBSCRIBED_CENTRALS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
     }
 
-    /// Lets the fan-out skip writes to characteristics a central never
-    /// subscribed to. Writing to both Ratspeak + Columba for every fragment
-    /// doubles radio pressure and drops half of LXMF payloads to queue-full.
+    /// The TX characteristics each central subscribed to; the fan-out sends
+    /// only to these.
     static CENTRAL_SUBSCRIBED_CHARS: OnceLock<
         std::sync::Mutex<HashMap<String, std::collections::HashSet<Uuid>>>,
     > = OnceLock::new();
@@ -1779,8 +1689,8 @@ mod apple_peripheral {
     }
 
     // Round-robin complete packets. Keep a partially sent packet at the head
-    // across readiness callbacks: two subscribed characteristics can belong to
-    // one peer and must not interleave fragment envelopes.
+    // across readiness callbacks so one queue's fragment envelopes are never
+    // interleaved with another's.
     fn drain_notifications(state: &mut NotifyState) {
         drain_notifications_with(state, |peer, characteristic, data| {
             notify_tx_inner(Some(peer), characteristic, data)
@@ -2049,8 +1959,8 @@ mod apple_peripheral {
             ) {
                 if err.is_null() {
                     tracing::info!("iOS BLE: service registered");
-                    // Once both Ratspeak + Columba are in, drive the
-                    // lifecycle forward so AdvertiseStarted can legally follow.
+                    // Once every service is in, drive the lifecycle
+                    // forward so AdvertiseStarted can legally follow.
                     let count = SERVICES_ADDED_COUNT
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                         + 1;
@@ -2319,9 +2229,7 @@ mod apple_peripheral {
                                 };
                                 // RX is delegate-driven; we only need TX
                                 // pointers in the registry for notify_tx.
-                                if uuid == RATSPEAK_TX_UUID
-                                    || uuid == COLUMBA_TX_UUID
-                                {
+                                if uuid == RATSPEAK_TX_UUID {
                                     // Outlive the autorelease-pool drain.
                                     let _: *mut AnyObject =
                                         msg_send![ch, retain];
@@ -2640,11 +2548,6 @@ mod apple_peripheral {
         Ok(())
     }
 
-    /// Columba is registered in the GATT server for post-connect service
-    /// discovery but intentionally NOT in `kCBAdvDataServiceUUIDs` — two
-    /// 128-bit UUIDs exceed the BLE 4.x 31-byte advertising payload, and
-    /// iOS would overflow one into the scan response (which some Android
-    /// `ScanFilter.setServiceUuid` paths miss).
     unsafe fn register_services_and_advertise(
         mgr_raw: *mut AnyObject,
         id_hash: &[u8],
@@ -2654,12 +2557,9 @@ mod apple_peripheral {
             let dict_cls = AnyClass::get(c"NSDictionary").ok_or("NSDictionary not found")?;
             // The registry owns these +1s until it is drained.
             register_characteristic(RATSPEAK_TX_UUID, Retained::into_raw(gatt.ratspeak_tx));
-            register_characteristic(COLUMBA_TX_UUID, Retained::into_raw(gatt.columba_tx));
-            // The manager retains each service.
+            // The manager retains the service.
             let _: () = msg_send![mgr_raw, addService: &*gatt.ratspeak];
-            let _: () = msg_send![mgr_raw, addService: &*gatt.columba];
 
-            // One 128-bit UUID fits in the 31-byte BLE 4.x adv PDU; two do not.
             let ad_key = NSString::from_str("kCBAdvDataServiceUUIDs");
             let uuid_arr = nsarray(&[&*cbuuid(&RATSPEAK_SERVICE_UUID)]);
             let ad_dict: *mut AnyObject = msg_send![dict_cls,
@@ -2670,7 +2570,6 @@ mod apple_peripheral {
                 target: "ble_trace",
                 step = "peripheral.advertise_started",
                 advertised_uuid = %RATSPEAK_SERVICE_UUID,
-                gatt_services = "Ratspeak (primary) + Columba (secondary)",
                 identity_hash_bytes = id_hash.len(),
                 "Apple BLE Peripheral: advertising started"
             );
@@ -2680,9 +2579,7 @@ mod apple_peripheral {
 
     struct GattServices {
         ratspeak: Retained<AnyObject>,
-        columba: Retained<AnyObject>,
         ratspeak_tx: Retained<AnyObject>,
-        columba_tx: Retained<AnyObject>,
     }
 
     /// Call inside `autoreleasepool`: the CBUUIDs autorelease. No static ID
@@ -2712,15 +2609,9 @@ mod apple_peripheral {
         let rx = characteristic(&RATSPEAK_RX_UUID, 0x0C, 0x02);
         let ratspeak_tx = characteristic(&RATSPEAK_TX_UUID, 0x12, 0x01);
         let ratspeak = service(&RATSPEAK_SERVICE_UUID, true, &rx, &ratspeak_tx);
-        // Columba compat: secondary, omitted from the advertising payload.
-        let c_rx = characteristic(&COLUMBA_RX_UUID, 0x0C, 0x02);
-        let columba_tx = characteristic(&COLUMBA_TX_UUID, 0x12, 0x01);
-        let columba = service(&COLUMBA_SERVICE_UUID, false, &c_rx, &columba_tx);
         Ok(GattServices {
             ratspeak,
-            columba,
             ratspeak_tx,
-            columba_tx,
         })
     }
 
@@ -2901,18 +2792,18 @@ mod apple_peripheral {
             assert!(crate::apple_objc::tests::freed_on_drop(|| {
                 autoreleasepool(|_| {
                     let g = unsafe { build_gatt_services() }.unwrap();
-                    vec![g.ratspeak, g.columba, g.ratspeak_tx, g.columba_tx]
+                    vec![g.ratspeak, g.ratspeak_tx]
                 })
             }));
         }
         #[test]
-        fn readiness_keeps_partial_packet_first_across_characteristics() {
+        fn readiness_keeps_partial_packet_first_across_queues() {
             let mut state = NotifyState {
                 accepting: true,
                 ..Default::default()
             };
-            for (uuid, first) in [(RATSPEAK_TX_UUID, 0), (COLUMBA_TX_UUID, 3)] {
-                let key = ("synthetic".to_string(), uuid);
+            for (peer, first) in [("a", 0), ("b", 3)] {
+                let key = (peer.to_string(), RATSPEAK_TX_UUID);
                 let mut q = crate::ble_tx_queue::PacketQueue::default();
                 assert!(q.enqueue(vec![vec![first], vec![first + 1], vec![first + 2]]));
                 state.queues.insert(key.clone(), q);
@@ -3320,11 +3211,7 @@ mod android_peripheral {
                     .map_err(|e| { jni_clear(env); format!("{e}") })?
                     .l().map_err(|e| format!("{e}"))?;
 
-                // Advertise only the primary Ratspeak service UUID. Two
-                // 128-bit UUIDs (32 bytes) overflow the 31-byte BLE 4.x
-                // advertising PDU and the advertiser reports
-                // ADVERTISE_FAILED_DATA_TOO_LARGE. Columba remains registered
-                // as a GATT service and is discovered after connect.
+                // Advertise the Ratspeak service UUID.
                 let data_cls = env.find_class("android/bluetooth/le/AdvertiseData$Builder")
                     .map_err(|e| format!("{e}"))?;
                 let data_b = env.new_object(data_cls, "()V", &[]).map_err(|e| format!("{e}"))?;
@@ -3882,13 +3769,11 @@ mod android_peripheral {
                 if parts.len() != 3 {
                     continue;
                 }
+                if parts[2] != "ratspeak" {
+                    continue;
+                }
                 let rssi = parts[1].parse::<i16>().unwrap_or(-100);
-                let protocol = if parts[2] == "ratspeak" {
-                    PeerProtocol::Ratspeak
-                } else {
-                    PeerProtocol::Columba
-                };
-                out.push((parts[0].to_string(), rssi, protocol));
+                out.push((parts[0].to_string(), rssi, PeerProtocol::Ratspeak));
             }
             Ok(out)
         })
@@ -3905,7 +3790,7 @@ mod linux_peripheral {
     //! Real BLE Peripheral on Linux via the `bluer` crate (BlueZ D-Bus).
     //!
     //! Symmetric counterpart to the Apple/Android peripheral modules: registers
-    //! the Ratspeak + Columba GATT services, accepts connections from peer
+    //! the Ratspeak GATT service, accepts connections from peer
     //! centrals, funnels inbound writes through a per-process channel that the
     //! spawn function's reassembler consumes (matching the apple/android shape),
     //! and exposes a `notify_tx` for the outbound fan-out.
@@ -4108,12 +3993,6 @@ mod linux_peripheral {
                     super::RATSPEAK_TX_UUID,
                 )
                 .await,
-                build_service(
-                    super::COLUMBA_SERVICE_UUID,
-                    super::COLUMBA_RX_UUID,
-                    super::COLUMBA_TX_UUID,
-                )
-                .await,
             ],
             ..Default::default()
         };
@@ -4132,16 +4011,10 @@ mod linux_peripheral {
             }
         };
 
-        // Advertise only the primary Ratspeak service UUID. Two 128-bit
-        // UUIDs (32 bytes) plus AD Flags + local name overflow the 31-byte
-        // legacy BLE adv PDU, and BlueZ rejects the advertisement set with
-        // kernel mgmt status MGMT_STATUS_INVALID_PARAMS (0x0d) — surfaced
-        // in `journalctl -u bluetooth` as `src/advertising.c:add_client_complete()
-        // Failed to add advertisement: Invalid Parameters`. Apple
-        // (apple_peripheral) and Android (android_peripheral) hit the same
-        // limit and already drop Columba from the advertised set; Columba
-        // remains registered as a GATT service and is discovered by centrals
-        // after connect via primary service discovery.
+        // Advertise the Ratspeak service UUID only. A second 128-bit UUID
+        // overflows the 31-byte legacy adv PDU, which BlueZ rejects with
+        // MGMT_STATUS_INVALID_PARAMS ("Failed to add advertisement: Invalid
+        // Parameters" in `journalctl -u bluetooth`).
         let mut service_uuids = std::collections::BTreeSet::new();
         service_uuids.insert(super::RATSPEAK_SERVICE_UUID);
         // No local_name: broadcasting the plaintext app name fingerprints the
@@ -4327,18 +4200,11 @@ mod windows_peripheral {
     static INBOUND_TX: OnceLock<Mutex<Option<InboundSender>>> = OnceLock::new();
     static INBOUND_RX: OnceLock<Mutex<Option<InboundReceiver>>> = OnceLock::new();
 
-    /// Held state across a single start/stop cycle. `_provider` keeps the
-    /// service registration alive; `_tx_chars` keeps the notifiable
-    /// characteristics alive; `_handlers` keeps the ValueChanged /
-    /// SubscribedClientsChanged event registrations alive (dropping the
-    /// registration token leaves the handler orphaned but linked — the
-    /// runtime will still invoke it; holding them lets us cleanly detach).
-    ///
-    /// Stored as a homogeneous `Option<Inner>` under a single mutex so
-    /// `stop_advertising` can atomically take + drop the whole bundle.
+    /// One start/stop cycle: `provider` keeps the service registration alive
+    /// and `tx_chars` the notifiable characteristics. One mutex, so
+    /// `stop_advertising` takes and drops the whole bundle at once.
     struct Inner {
-        provider_ratspeak: GattServiceProvider,
-        provider_columba: GattServiceProvider,
+        provider: GattServiceProvider,
         tx_chars: std::collections::HashMap<uuid::Uuid, GattLocalCharacteristic>,
     }
     static INNER: OnceLock<Mutex<Option<Inner>>> = OnceLock::new();
@@ -4594,24 +4460,11 @@ mod windows_peripheral {
                 return Err(e);
             }
         };
-        let columba = tokio::task::spawn_blocking(move || {
-            build_and_start_service(
-                super::COLUMBA_SERVICE_UUID,
-                super::COLUMBA_RX_UUID,
-                super::COLUMBA_TX_UUID,
-            )
-        })
-        .await
-        .map_err(|e| format!("Columba GATT spawn_blocking join: {e}"))?
-        .map_err(|e| format!("Columba compat service failed: {e}"))?;
-
         let mut tx_chars = std::collections::HashMap::new();
         tx_chars.insert(super::RATSPEAK_TX_UUID, ratspeak.1);
-        tx_chars.insert(super::COLUMBA_TX_UUID, columba.1);
 
         let inner = Inner {
-            provider_ratspeak: ratspeak.0,
-            provider_columba: columba.0,
+            provider: ratspeak.0,
             tx_chars,
         };
         if let Ok(mut slot) = inner_slot().lock() {
@@ -4650,7 +4503,7 @@ mod windows_peripheral {
         // otherwise a rapid disable->enable can race with the kernel still
         // releasing the prior publisher.
         if let Err(e) = tokio::task::spawn_blocking(move || {
-            if let Err(e) = inner.provider_ratspeak.StopAdvertising() {
+            if let Err(e) = inner.provider.StopAdvertising() {
                 tracing::warn!(
                     target: "ble_trace",
                     step = "windows_peripheral.stop.ratspeak_err",
@@ -4658,15 +4511,7 @@ mod windows_peripheral {
                     "Windows BLE Peripheral: Ratspeak StopAdvertising failed"
                 );
             }
-            if let Err(e) = inner.provider_columba.StopAdvertising() {
-                tracing::warn!(
-                    target: "ble_trace",
-                    step = "windows_peripheral.stop.columba_err",
-                    err = %e,
-                    "Windows BLE Peripheral: Columba StopAdvertising failed"
-                );
-            }
-            // Dropping Inner releases the providers + characteristics (their
+            // Dropping Inner releases the provider + characteristics (their
             // event handlers detach automatically via the WinRT refcount).
             drop(inner);
         })
@@ -5008,7 +4853,7 @@ async fn connect_mesh_peer(
             }
             operation("Service discovery", peripheral.discover_services()).await?;
             let (protocol, rx_char, tx_char) =
-                mesh_gatt_characteristics(&peripheral.characteristics(), peer.protocol)
+                mesh_gatt_characteristics(&peripheral.characteristics())
                     .ok_or("Peer has no supported writable/notify mesh service")?;
 
             // Install the receiver first so a peer's immediate first-contact
@@ -5069,37 +4914,23 @@ async fn disconnect_central_peripheral(address: &str, connection_id: u64) -> boo
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
 fn mesh_gatt_characteristics(
     chars: &std::collections::BTreeSet<btleplug::api::Characteristic>,
-    preferred: PeerProtocol,
 ) -> Option<(
     PeerProtocol,
     btleplug::api::Characteristic,
     btleplug::api::Characteristic,
 )> {
     use btleplug::api::CharPropFlags;
-    let alternatives = match preferred {
-        PeerProtocol::Ratspeak => [PeerProtocol::Ratspeak, PeerProtocol::Columba],
-        PeerProtocol::Columba => [PeerProtocol::Columba, PeerProtocol::Ratspeak],
-    };
-    for protocol in alternatives {
-        let (service, rx, tx) = match protocol {
-            PeerProtocol::Ratspeak => (RATSPEAK_SERVICE_UUID, RATSPEAK_RX_UUID, RATSPEAK_TX_UUID),
-            PeerProtocol::Columba => (COLUMBA_SERVICE_UUID, COLUMBA_RX_UUID, COLUMBA_TX_UUID),
-        };
-        let receive = chars.iter().find(|c| {
-            c.service_uuid == service
-                && c.uuid == rx
-                && c.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
-        });
-        let transmit = chars.iter().find(|c| {
-            c.service_uuid == service
-                && c.uuid == tx
-                && c.properties.contains(CharPropFlags::NOTIFY)
-        });
-        if let (Some(rx), Some(tx)) = (receive, transmit) {
-            return Some((protocol, rx.clone(), tx.clone()));
-        }
-    }
-    None
+    let receive = chars.iter().find(|c| {
+        c.service_uuid == RATSPEAK_SERVICE_UUID
+            && c.uuid == RATSPEAK_RX_UUID
+            && c.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
+    })?;
+    let transmit = chars.iter().find(|c| {
+        c.service_uuid == RATSPEAK_SERVICE_UUID
+            && c.uuid == RATSPEAK_TX_UUID
+            && c.properties.contains(CharPropFlags::NOTIFY)
+    })?;
+    Some((PeerProtocol::Ratspeak, receive.clone(), transmit.clone()))
 }
 
 /// Admit at most one unseen remembered target per scan cycle, after visible
@@ -5451,9 +5282,8 @@ async fn peer_write_loop(
 
 /// Spawn a BLE peer interface with central scanning and GATT client support.
 /// Peripheral advertising and GATT server startup are also attempted; if that
-/// role is unavailable, the central role continues. The interface supports
-/// Ratspeak and Columba service UUIDs and the fragment format described in
-/// this module. Verified direct LXMF delivery announces supply peer identity
+/// role is unavailable, the central role continues. The interface speaks the
+/// Ratspeak service and the fragment format described in this module. Verified direct LXMF delivery announces supply peer identity
 /// observations; advertisements alone do not establish identity.
 pub async fn spawn_ble_peer_interface(
     config: BlePeerConfig,
@@ -5689,34 +5519,31 @@ pub async fn spawn_ble_peer_interface(
                 //     payload (anti-loop).
                 #[cfg(any(target_os = "ios", target_os = "macos"))]
                 {
-                    let rats_subs =
-                        apple_peripheral::subscribed_centrals_for_char(RATSPEAK_TX_UUID);
-                    let col_subs = apple_peripheral::subscribed_centrals_for_char(COLUMBA_TX_UUID);
+                    let subs = apple_peripheral::subscribed_centrals_for_char(RATSPEAK_TX_UUID);
                     tracing::info!(
-                        rats_subs = rats_subs.len(),
-                        col_subs = col_subs.len(),
+                        subs = subs.len(),
                         payload_bytes = payload.len(),
                         "Apple BLE peripheral fan-out: writing outbound"
                     );
-                    for (char_uuid, subs, label) in [
-                        (RATSPEAK_TX_UUID, &rats_subs, "ratspeak"),
-                        (COLUMBA_TX_UUID, &col_subs, "columba"),
-                    ] {
-                        for addr in subs {
-                            // A central-side enqueue is not evidence that the
-                            // current packet reached a live native GATT link.
-                            // During dual-role overlap, deliver through both
-                            // roles and let Reticulum's packet hashlist dedup.
-                            if !mobile_peripheral_fanout_allowed(anti_loop_should_send(
-                                &anti_loop_fan,
-                                addr,
-                                &payload,
-                            )) {
-                                tracing::info!(peer = %addr, char = label, "Apple BLE fan-out: anti-loop skip");
-                                continue;
-                            }
-                            apple_peripheral::notify_packet(addr, char_uuid, &payload, generation);
+                    for addr in &subs {
+                        // A central-side enqueue is not evidence that the
+                        // current packet reached a live native GATT link.
+                        // During dual-role overlap, deliver through both
+                        // roles and let Reticulum's packet hashlist dedup.
+                        if !mobile_peripheral_fanout_allowed(anti_loop_should_send(
+                            &anti_loop_fan,
+                            addr,
+                            &payload,
+                        )) {
+                            tracing::info!(peer = %addr, "Apple BLE fan-out: anti-loop skip");
+                            continue;
                         }
+                        apple_peripheral::notify_packet(
+                            addr,
+                            RATSPEAK_TX_UUID,
+                            &payload,
+                            generation,
+                        );
                     }
                 }
                 #[cfg(target_os = "linux")]
@@ -5734,7 +5561,6 @@ pub async fn spawn_ble_peer_interface(
                     let frags = fragment_packet(&payload, linux_peripheral::notify_payload_limit());
                     for (idx, frag) in frags.iter().enumerate() {
                         linux_peripheral::notify_tx(RATSPEAK_TX_UUID, frag).await;
-                        linux_peripheral::notify_tx(COLUMBA_TX_UUID, frag).await;
                         pace_after_ble_fragment(idx, frags.len()).await;
                     }
                     let _ = &anti_loop_fan; // per-subscriber filtering not available here
@@ -5749,14 +5575,11 @@ pub async fn spawn_ble_peer_interface(
                     // dual-role peer receives each packet twice; transport dedups
                     // it, so the cost is airtime only. Per-client routing rides
                     // with the deferred per-peer child-interface work.
-                    for char_uuid in [RATSPEAK_TX_UUID, COLUMBA_TX_UUID] {
-                        let Some(limit) = windows_peripheral::notify_payload_limit(char_uuid)
-                        else {
-                            continue;
-                        };
+                    if let Some(limit) = windows_peripheral::notify_payload_limit(RATSPEAK_TX_UUID)
+                    {
                         let frags = fragment_packet(&payload, limit);
                         for (idx, frag) in frags.iter().enumerate() {
-                            if !windows_peripheral::notify_tx(char_uuid, frag) {
+                            if !windows_peripheral::notify_tx(RATSPEAK_TX_UUID, frag) {
                                 break;
                             }
                             pace_after_ble_fragment(idx, frags.len()).await;
@@ -5766,21 +5589,17 @@ pub async fn spawn_ble_peer_interface(
                 }
                 #[cfg(target_os = "android")]
                 {
-                    // Query the min subscribed payload per characteristic so the
-                    // chunk size adapts to the lowest-capacity central, alongside
-                    // the per-characteristic subscriber list for anti-loop
-                    // addressing.
-                    let (rats_mtu, col_mtu, rats_subs, col_subs) =
-                        tokio::task::spawn_blocking(|| {
-                            (
-                                android_peripheral::min_subscribed_payload(RATSPEAK_TX_UUID),
-                                android_peripheral::min_subscribed_payload(COLUMBA_TX_UUID),
-                                android_peripheral::subscribed_addresses_for(RATSPEAK_TX_UUID),
-                                android_peripheral::subscribed_addresses_for(COLUMBA_TX_UUID),
-                            )
-                        })
-                        .await
-                        .unwrap_or((20, 20, Vec::new(), Vec::new()));
+                    // Query the min subscribed payload so the chunk size adapts
+                    // to the lowest-capacity central, alongside the subscriber
+                    // list for anti-loop addressing.
+                    let (rats_mtu, rats_subs) = tokio::task::spawn_blocking(|| {
+                        (
+                            android_peripheral::min_subscribed_payload(RATSPEAK_TX_UUID),
+                            android_peripheral::subscribed_addresses_for(RATSPEAK_TX_UUID),
+                        )
+                    })
+                    .await
+                    .unwrap_or((20, Vec::new()));
                     let rats_frags = fragment_packet(&payload, rats_mtu);
                     for addr in &rats_subs {
                         // See the Apple branch: both roles remain live until
@@ -5801,40 +5620,6 @@ pub async fn spawn_ble_peer_interface(
                                 if !android_peripheral::notify_tx(
                                     &addr_owned,
                                     RATSPEAK_TX_UUID,
-                                    frag,
-                                ) {
-                                    return false;
-                                }
-                                sleep_after_ble_fragment_blocking(idx, total);
-                            }
-                            true
-                        })
-                        .await
-                        .unwrap_or(false);
-                        if !notify_ok {
-                            tracing::warn!(
-                                peer = %addr,
-                                "Android BLE peripheral fan-out stopped after notification backpressure"
-                            );
-                        }
-                    }
-                    let col_frags = fragment_packet(&payload, col_mtu);
-                    for addr in &col_subs {
-                        if !mobile_peripheral_fanout_allowed(anti_loop_should_send(
-                            &anti_loop_fan,
-                            addr,
-                            &payload,
-                        )) {
-                            continue;
-                        }
-                        let addr_owned = addr.clone();
-                        let frags_owned = col_frags.clone();
-                        let notify_ok = tokio::task::spawn_blocking(move || {
-                            let total = frags_owned.len();
-                            for (idx, frag) in frags_owned.iter().enumerate() {
-                                if !android_peripheral::notify_tx(
-                                    &addr_owned,
-                                    COLUMBA_TX_UUID,
                                     frag,
                                 ) {
                                     return false;
@@ -6939,7 +6724,7 @@ mod tests {
     }
 
     #[test]
-    fn mesh_service_validation_handles_unknown_protocol_without_trusting_address() {
+    fn mesh_service_validation_requires_ratspeak_rx_and_tx() {
         use btleplug::api::{CharPropFlags, Characteristic};
         let make = |service, uuid, properties| Characteristic {
             uuid,
@@ -6948,42 +6733,33 @@ mod tests {
             descriptors: Default::default(),
         };
         let rx = make(
-            COLUMBA_SERVICE_UUID,
-            COLUMBA_RX_UUID,
+            RATSPEAK_SERVICE_UUID,
+            RATSPEAK_RX_UUID,
             CharPropFlags::WRITE_WITHOUT_RESPONSE,
         );
-        let tx = make(COLUMBA_SERVICE_UUID, COLUMBA_TX_UUID, CharPropFlags::NOTIFY);
-        let chars = [rx.clone(), tx.clone()].into_iter().collect();
-        assert_eq!(
-            mesh_gatt_characteristics(&chars, PeerProtocol::Ratspeak)
-                .unwrap()
-                .0,
-            PeerProtocol::Columba
-        );
-        assert!(
-            mesh_gatt_characteristics(&[rx.clone()].into_iter().collect(), PeerProtocol::Columba)
-                .is_none()
-        );
-        let wrong_service = make(
+        let tx = make(
             RATSPEAK_SERVICE_UUID,
-            COLUMBA_TX_UUID,
+            RATSPEAK_TX_UUID,
             CharPropFlags::NOTIFY,
         );
-        assert!(
-            mesh_gatt_characteristics(
-                &[rx.clone(), wrong_service].into_iter().collect(),
-                PeerProtocol::Columba
-            )
-            .is_none()
+        let chars = [rx.clone(), tx.clone()].into_iter().collect();
+        assert_eq!(
+            mesh_gatt_characteristics(&chars).unwrap().0,
+            PeerProtocol::Ratspeak
         );
-        let read_only = make(COLUMBA_SERVICE_UUID, COLUMBA_RX_UUID, CharPropFlags::READ);
-        assert!(
-            mesh_gatt_characteristics(
-                &[read_only, tx].into_iter().collect(),
-                PeerProtocol::Columba
-            )
-            .is_none()
+        assert!(mesh_gatt_characteristics(&[rx.clone()].into_iter().collect()).is_none());
+        // Columba's service shape is not a mesh peer.
+        let columba = uuid::Uuid::from_u128(0x37145b00_442d_4a94_917f_8f42c5da28e3);
+        let foreign_rx = make(
+            columba,
+            RATSPEAK_RX_UUID,
+            CharPropFlags::WRITE_WITHOUT_RESPONSE,
         );
+        assert!(
+            mesh_gatt_characteristics(&[foreign_rx, tx.clone()].into_iter().collect()).is_none()
+        );
+        let read_only = make(RATSPEAK_SERVICE_UUID, RATSPEAK_RX_UUID, CharPropFlags::READ);
+        assert!(mesh_gatt_characteristics(&[read_only, tx].into_iter().collect()).is_none());
     }
 
     #[test]
@@ -7359,34 +7135,12 @@ mod tests {
     // ── Service UUIDs ──
 
     #[test]
-    fn test_service_uuids() {
-        assert_ne!(RATSPEAK_SERVICE_UUID, COLUMBA_SERVICE_UUID);
-        assert_ne!(RATSPEAK_RX_UUID, COLUMBA_RX_UUID);
-        assert_ne!(RATSPEAK_TX_UUID, COLUMBA_TX_UUID);
-    }
-
-    #[test]
     fn test_ratspeak_uuids_distinct_from_each_other() {
         let uuids = [
             RATSPEAK_SERVICE_UUID,
             RATSPEAK_RX_UUID,
             RATSPEAK_TX_UUID,
             RATSPEAK_ID_UUID,
-        ];
-        for i in 0..uuids.len() {
-            for j in (i + 1)..uuids.len() {
-                assert_ne!(uuids[i], uuids[j]);
-            }
-        }
-    }
-
-    #[test]
-    fn test_columba_uuids_distinct_from_each_other() {
-        let uuids = [
-            COLUMBA_SERVICE_UUID,
-            COLUMBA_RX_UUID,
-            COLUMBA_TX_UUID,
-            COLUMBA_ID_UUID,
         ];
         for i in 0..uuids.len() {
             for j in (i + 1)..uuids.len() {
@@ -7428,7 +7182,7 @@ mod tests {
             identity_hash: "0011223344556677".into(),
             ble_address: "11:22:33:44:55:66".into(),
             rssi: -80,
-            protocol: PeerProtocol::Columba,
+            protocol: PeerProtocol::Ratspeak,
             connected: false,
         };
         let json = serde_json::to_string(&peer).unwrap();
@@ -7436,7 +7190,7 @@ mod tests {
         assert_eq!(deserialized.identity_hash, peer.identity_hash);
         assert_eq!(deserialized.ble_address, peer.ble_address);
         assert_eq!(deserialized.rssi, peer.rssi);
-        assert_eq!(deserialized.protocol, PeerProtocol::Columba);
+        assert_eq!(deserialized.protocol, PeerProtocol::Ratspeak);
         assert!(!deserialized.connected);
     }
 
@@ -7444,8 +7198,8 @@ mod tests {
     fn test_peer_protocol_serialization() {
         let r = serde_json::to_string(&PeerProtocol::Ratspeak).unwrap();
         assert_eq!(r, "\"Ratspeak\"");
-        let c = serde_json::to_string(&PeerProtocol::Columba).unwrap();
-        assert_eq!(c, "\"Columba\"");
+        // A peer reported by a build that still knew Columba is rejected.
+        assert!(serde_json::from_str::<PeerProtocol>("\"Columba\"").is_err());
     }
 
     #[test]
