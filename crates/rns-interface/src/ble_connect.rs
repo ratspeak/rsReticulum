@@ -60,13 +60,16 @@ pub(super) async fn resolve_address<T, E: Display, F: Future<Output = Result<T, 
     operation("Resolve BLE address", add(address)).await
 }
 
+/// Desktop frame ceiling: fits ATT MTU 185, the smallest a phone negotiates.
+pub(super) const WRITE_PAYLOAD_CEILING: usize = 182;
+
 /// Keep the existing desktop ceiling; only shrink writes when the negotiated
 /// ATT MTU requires it. Unknown/invalid MTUs use BLE's mandatory baseline.
 pub(super) fn write_payload(mtu: u16) -> usize {
     if mtu < 23 {
         20
     } else {
-        usize::from(mtu - 3).min(182)
+        usize::from(mtu - 3).min(WRITE_PAYLOAD_CEILING)
     }
 }
 

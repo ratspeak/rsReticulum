@@ -3999,71 +3999,68 @@ mod linux_peripheral {
         inbound_rx_slot().lock().ok().and_then(|mut g| g.take())
     }
 
-    /// Push a notification on the named TX characteristic. Returns true if
-    /// there is a live subscriber and the call was queued. The actual
-    /// notification I/O happens inside bluer asynchronously; we only drive
-    /// the API call here.
-    pub fn notify_tx(char_uuid: Uuid, data: &[u8]) -> bool {
-        let map = notifier_map();
-        let payload = data.to_vec();
-        // Take the notifier out so we can call `.notify()` (which takes
-        // `&mut self`) without holding the map lock across an await.
-        // try_lock failure is rare but not impossible if a subscribe event
-        // fires concurrently — log it so operators can correlate "notify
-        // disappeared" with "subscriber rolled in" during handoff.
-        let notifier_taken = {
-            let mut g = match map.try_lock() {
-                Ok(g) => g,
-                Err(_) => {
-                    tracing::warn!(
-                        target: "ble_trace",
-                        step = "linux_notify.lock_contention",
-                        %char_uuid,
-                        bytes = data.len(),
-                        "Linux BLE notify: notifier map lock contended — dropping payload"
-                    );
-                    return false;
-                }
-            };
-            g.get_mut(&char_uuid).and_then(|opt| opt.take())
-        };
-        if let Some(mut n) = notifier_taken {
-            let map2 = map.clone();
-            tokio::spawn(async move {
-                if n.notify(payload).await.is_err() {
-                    tracing::warn!(
-                        target: "ble_trace",
-                        step = "linux_notify.notify_failed",
-                        %char_uuid,
-                        "Linux BLE notify failed; central likely dropped"
-                    );
-                    return;
-                }
-                // Reinsert if the notifier is still live. is_stopped() goes
-                // true once the central unsubscribes or disconnects.
-                if !n.is_stopped() {
-                    let mut g = map2.lock().await;
-                    g.insert(char_uuid, Some(n));
-                } else {
-                    tracing::info!(
-                        target: "ble_trace",
-                        step = "linux_notify.notifier_stopped",
-                        %char_uuid,
-                        "Linux BLE: subscriber dropped — notifier retired from registry"
-                    );
-                }
-            });
-            true
-        } else {
-            tracing::debug!(
-                target: "ble_trace",
-                step = "linux_notify.no_subscriber",
-                %char_uuid,
-                bytes = data.len(),
-                "Linux BLE notify: no subscriber — dropping payload"
-            );
-            false
+    /// ATT MTU per central, learned from its RX writes: BlueZ's StartNotify
+    /// names no device, and it truncates each notification to the device's MTU.
+    type WriterMtus = std::sync::Mutex<HashMap<String, (usize, Instant)>>;
+    static WRITER_MTUS: OnceLock<WriterMtus> = OnceLock::new();
+    const WRITER_MTU_TTL: Duration = Duration::from_secs(600);
+
+    fn writer_mtus() -> &'static WriterMtus {
+        WRITER_MTUS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+    }
+
+    fn record_writer_mtu(address: String, mtu: u16) {
+        if mtu < 23 {
+            return;
         }
+        if let Ok(mut map) = writer_mtus().lock() {
+            map.retain(|_, (_, seen)| seen.elapsed() < WRITER_MTU_TTL);
+            map.insert(
+                address,
+                (crate::ble_connect::write_payload(mtu), Instant::now()),
+            );
+        }
+    }
+
+    /// Notification frame size: the smallest recent central's payload, under
+    /// the desktop ceiling (which also covers centrals that have not written).
+    pub fn notify_payload_limit() -> usize {
+        writer_mtus()
+            .lock()
+            .ok()
+            .and_then(|map| {
+                map.values()
+                    .filter(|(_, seen)| seen.elapsed() < WRITER_MTU_TTL)
+                    .map(|(payload, _)| *payload)
+                    .min()
+            })
+            .unwrap_or(crate::ble_connect::WRITE_PAYLOAD_CEILING)
+            .min(crate::ble_connect::WRITE_PAYLOAD_CEILING)
+    }
+
+    /// Notify every subscriber of the named TX characteristic. Sent inline
+    /// under the registry lock: bluer's `notify` is a single D-Bus send, and
+    /// taking the notifier out for a spawned send dropped the next frame.
+    pub async fn notify_tx(char_uuid: Uuid, data: &[u8]) -> bool {
+        let mut g = notifier_map().lock().await;
+        let Some(slot) = g.get_mut(&char_uuid) else {
+            return false;
+        };
+        let Some(notifier) = slot.as_mut() else {
+            return false;
+        };
+        let sent = notifier.notify(data.to_vec()).await.is_ok();
+        if !sent || notifier.is_stopped() {
+            *slot = None;
+            tracing::info!(
+                target: "ble_trace",
+                step = "linux_notify.notifier_retired",
+                %char_uuid,
+                sent,
+                "Linux BLE: subscriber gone, notifier retired"
+            );
+        }
+        sent
     }
 
     /// Snapshot of TX characteristics currently bound to a notifier sink. The
@@ -4191,6 +4188,7 @@ mod linux_peripheral {
                 write_without_response: true,
                 method: CharacteristicWriteMethod::Fun(Box::new(move |new_value, req| {
                     let addr = req.device_address.to_string();
+                    record_writer_mtu(addr.clone(), req.mtu);
                     let char_uuid = rx_uuid_for_trace;
                     let byte_len = new_value.len();
                     Box::pin(async move {
@@ -4278,6 +4276,9 @@ mod linux_peripheral {
             g.clear();
             count
         };
+        if let Ok(mut map) = writer_mtus().lock() {
+            map.clear();
+        }
         tracing::info!(
             target: "ble_trace",
             step = "linux_peripheral.stop",
@@ -4312,7 +4313,6 @@ mod windows_peripheral {
     use windows::Devices::Bluetooth::GenericAttributeProfile::{
         GattCharacteristicProperties, GattLocalCharacteristic, GattLocalCharacteristicParameters,
         GattProtectionLevel, GattServiceProvider, GattServiceProviderAdvertisingParameters,
-        GattSubscribedClient,
     };
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::Streams::{DataReader, DataWriter};
@@ -4756,6 +4756,22 @@ mod windows_peripheral {
         }
     }
 
+    /// Smallest notification payload among the characteristic's subscribers;
+    /// `NotifyValueAsync` sends one value to all of them.
+    pub fn notify_payload_limit(char_uuid: uuid::Uuid) -> Option<usize> {
+        let guard = INNER.get()?.lock().ok()?;
+        let clients = guard
+            .as_ref()?
+            .tx_chars
+            .get(&char_uuid)?
+            .SubscribedClients()
+            .ok()?;
+        (0..clients.Size().unwrap_or(0))
+            .filter_map(|i| clients.GetAt(i).ok()?.MaxNotificationSize().ok())
+            .map(|size| usize::from(size).clamp(20, usize::from(TARGET_MTU) - 3))
+            .min()
+    }
+
     /// Best-effort count of currently-subscribed clients across both TX
     /// characteristics. Used by the fan-out to decide whether to fragment.
     #[allow(dead_code)]
@@ -4778,11 +4794,6 @@ mod windows_peripheral {
             .and_then(|v| v.Size())
             .unwrap_or(0)
     }
-
-    /// Silence unused-variable warnings for types that are imported but only
-    /// referenced in specific event-handler paths at compile time.
-    #[allow(dead_code)]
-    fn _keep_types_alive(_: Option<GattSubscribedClient>) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -5672,8 +5683,8 @@ pub async fn spawn_ble_peer_interface(
                 }
 
                 // (b) Subscribers on our peripheral TX. Fragment here so each
-                //     NOTIFY frame fits the per-peer (Android) or conservative
-                //     (Apple) ATT MTU. Enumerate subscribed centrals and skip
+                //     NOTIFY frame fits the smallest subscriber's ATT MTU (per
+                //     central on Apple). Enumerate subscribed centrals and skip
                 //     any whose address is recorded as the source of this exact
                 //     payload (anti-loop).
                 #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -5720,11 +5731,10 @@ pub async fn spawn_ble_peer_interface(
                     // this is wasted airtime, not misdelivery. Per-subscriber
                     // notify routing (needed to suppress the echo) rides with the
                     // deferred per-peer child-interface work.
-                    const LINUX_NOTIFY_MTU: usize = 244;
-                    let frags = fragment_packet(&payload, LINUX_NOTIFY_MTU);
+                    let frags = fragment_packet(&payload, linux_peripheral::notify_payload_limit());
                     for (idx, frag) in frags.iter().enumerate() {
-                        let _ = linux_peripheral::notify_tx(RATSPEAK_TX_UUID, frag);
-                        let _ = linux_peripheral::notify_tx(COLUMBA_TX_UUID, frag);
+                        linux_peripheral::notify_tx(RATSPEAK_TX_UUID, frag).await;
+                        linux_peripheral::notify_tx(COLUMBA_TX_UUID, frag).await;
                         pace_after_ble_fragment(idx, frags.len()).await;
                     }
                     let _ = &anti_loop_fan; // per-subscriber filtering not available here
@@ -5739,12 +5749,18 @@ pub async fn spawn_ble_peer_interface(
                     // dual-role peer receives each packet twice; transport dedups
                     // it, so the cost is airtime only. Per-client routing rides
                     // with the deferred per-peer child-interface work.
-                    const WINDOWS_NOTIFY_MTU: usize = 244;
-                    let frags = fragment_packet(&payload, WINDOWS_NOTIFY_MTU);
-                    for (idx, frag) in frags.iter().enumerate() {
-                        let _ = windows_peripheral::notify_tx(RATSPEAK_TX_UUID, frag);
-                        let _ = windows_peripheral::notify_tx(COLUMBA_TX_UUID, frag);
-                        pace_after_ble_fragment(idx, frags.len()).await;
+                    for char_uuid in [RATSPEAK_TX_UUID, COLUMBA_TX_UUID] {
+                        let Some(limit) = windows_peripheral::notify_payload_limit(char_uuid)
+                        else {
+                            continue;
+                        };
+                        let frags = fragment_packet(&payload, limit);
+                        for (idx, frag) in frags.iter().enumerate() {
+                            if !windows_peripheral::notify_tx(char_uuid, frag) {
+                                break;
+                            }
+                            pace_after_ble_fragment(idx, frags.len()).await;
+                        }
                     }
                     let _ = &anti_loop_fan; // per-subscriber filtering not available here
                 }
