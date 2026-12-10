@@ -642,6 +642,71 @@ pub(crate) fn report_role(role: Role, radio: Option<RoleRadio>) {
     });
 }
 
+/// What a role saw when it looked at the radio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
+enum RadioProbe {
+    Missing,
+    Off,
+    On,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
+enum RadioAction {
+    Run,
+    PowerOn,
+    Wait(RoleRadio),
+}
+
+/// Owner rule for switching the radio on: a role may do it when the session
+/// starts or an adapter has just appeared, never after someone switched the
+/// radio off while Bluetooth Peer ran. Platforms that can't power the radio
+/// start with `may_power` false.
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
+struct PowerRule {
+    may_power: bool,
+}
+
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
+impl PowerRule {
+    fn new(can_power: bool) -> Self {
+        Self {
+            may_power: can_power,
+        }
+    }
+
+    fn on_probe(&mut self, probe: RadioProbe, can_power: bool) -> RadioAction {
+        match probe {
+            RadioProbe::Missing => {
+                self.may_power = can_power;
+                RadioAction::Wait(RoleRadio::Unavailable)
+            }
+            RadioProbe::Off if self.may_power => {
+                self.may_power = false;
+                RadioAction::PowerOn
+            }
+            RadioProbe::Off => RadioAction::Wait(RoleRadio::Off),
+            RadioProbe::On => {
+                self.may_power = false;
+                RadioAction::Run
+            }
+        }
+    }
+}
+
 fn reset_health() {
     *health_slot().lock_unpoisoned() = (RadioHealth::starting(), None);
     update_health(|_| {});
@@ -1581,25 +1646,29 @@ pub fn init_android_jvm(vm: jni::JavaVM) {
     android_peripheral::init_jvm(vm);
 }
 
-pub async fn start_peripheral(_identity_hash: &[u8]) -> Result<(), String> {
+pub async fn start_peripheral(identity_hash: &[u8]) -> Result<(), String> {
+    start_peripheral_session(identity_hash, generation_counter().load(Ordering::SeqCst)).await
+}
+
+async fn start_peripheral_session(_identity_hash: &[u8], _generation: u64) -> Result<(), String> {
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     {
-        return apple_peripheral::start_advertising(_identity_hash).await;
+        apple_peripheral::start_advertising(_identity_hash).await
     }
 
     #[cfg(target_os = "android")]
     {
-        return android_peripheral::start_advertising(_identity_hash).await;
+        android_peripheral::start_advertising(_identity_hash).await
     }
 
     #[cfg(target_os = "linux")]
     {
-        return linux_peripheral::start_advertising(_identity_hash).await;
+        linux_peripheral::start_advertising(_generation).await
     }
 
     #[cfg(target_os = "windows")]
     {
-        return windows_peripheral::start_advertising(_identity_hash).await;
+        windows_peripheral::start_advertising(_generation).await
     }
 
     #[cfg(not(any(
@@ -4207,23 +4276,90 @@ mod linux_peripheral {
         }
     }
 
-    /// Start GATT server + LE advertising. Must be called from a tokio
-    /// runtime context (bluer needs the current dispatcher).
-    pub async fn start_advertising(_identity_hash: &[u8]) -> Result<(), String> {
-        // identity_hash is unused: the static ID characteristic was removed as
-        // a tracking vector; identity is exchanged via signed announces.
+    const PROBE_INTERVAL: Duration = Duration::from_secs(30);
+    const RADIO_POLL: Duration = Duration::from_secs(5);
+    const BACKOFF_MIN: Duration = Duration::from_secs(5);
+    const BACKOFF_MAX: Duration = Duration::from_secs(300);
 
-        let session = bluer::Session::new()
-            .await
-            .map_err(|e| format!("bluer session: {e}"))?;
-        let adapter = session
-            .default_adapter()
-            .await
-            .map_err(|e| format!("bluer default adapter: {e}"))?;
-        adapter
-            .set_powered(true)
-            .await
-            .map_err(|e| format!("adapter power on: {e}"))?;
+    /// Start the GATT server supervisor for this session. It registers the
+    /// service and advertisement, and registers them again after an adapter
+    /// replug, a bluetoothd restart or the radio coming back on.
+    pub async fn start_advertising(generation: u64) -> Result<(), String> {
+        track_child_task(generation, tokio::spawn(supervise(generation)));
+        Ok(())
+    }
+
+    enum Round {
+        Registered(bluer::Session, bluer::Adapter),
+        Waiting(RoleRadio),
+        Failed(String),
+    }
+
+    async fn supervise(generation: u64) {
+        let mut rule = PowerRule::new(true);
+        let mut backoff = BACKOFF_MIN;
+        let mut reported: Option<String> = None;
+        while generation_is_current(generation) {
+            match register_round(generation, &mut rule).await {
+                Round::Registered(session, adapter) => {
+                    report_role(Role::Peripheral, Some(RoleRadio::Ready));
+                    backoff = BACKOFF_MIN;
+                    reported = None;
+                    watch_until_lost(&session, &adapter, generation).await;
+                    retire_registration().await;
+                    tracing::info!(
+                        target: "ble_trace",
+                        step = "linux_peripheral.lost",
+                        "Linux BLE Peripheral: registration lost; registering again"
+                    );
+                }
+                Round::Waiting(radio) => {
+                    report_role(Role::Peripheral, Some(radio));
+                    tokio::time::sleep(RADIO_POLL).await;
+                }
+                Round::Failed(reason) => {
+                    if reported.as_deref() != Some(reason.as_str()) {
+                        tracing::warn!("{reason}");
+                        dispatch_event(BlePeerEvent::PeripheralUnavailable {
+                            reason: reason.clone(),
+                        });
+                        reported = Some(reason);
+                    }
+                    report_role(Role::Peripheral, Some(RoleRadio::Unavailable));
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    async fn register_round(generation: u64, rule: &mut PowerRule) -> Round {
+        let session = match bluer::Session::new().await {
+            Ok(session) => session,
+            Err(e) => return Round::Failed(format!("Linux BLE peripheral: bluer session: {e}")),
+        };
+        let (probe, adapter) = match session.default_adapter().await {
+            Err(_) => (RadioProbe::Missing, None),
+            Ok(adapter) => match adapter.is_powered().await {
+                Ok(true) => (RadioProbe::On, Some(adapter)),
+                Ok(false) => (RadioProbe::Off, Some(adapter)),
+                Err(_) => (RadioProbe::Missing, None),
+            },
+        };
+        match rule.on_probe(probe, true) {
+            RadioAction::Wait(radio) => return Round::Waiting(radio),
+            RadioAction::PowerOn => {
+                if let Some(adapter) = adapter.as_ref()
+                    && let Err(e) = adapter.set_powered(true).await
+                {
+                    return Round::Failed(format!("Linux BLE peripheral: adapter power on: {e}"));
+                }
+            }
+            RadioAction::Run => {}
+        }
+        let Some(adapter) = adapter else {
+            return Round::Waiting(RoleRadio::Unavailable);
+        };
 
         let app = Application {
             services: vec![
@@ -4239,15 +4375,11 @@ mod linux_peripheral {
         let app_handle = match adapter.serve_gatt_application(app).await {
             Ok(h) => h,
             Err(e) => {
-                let reason = format!(
+                return Round::Failed(format!(
                     "Linux BLE peripheral unavailable: serve_gatt_application: {e}. \
                      BlueZ likely needs `Experimental = true` in /etc/bluetooth/main.conf, \
                      then `sudo systemctl restart bluetooth`. Mesh continues central-only."
-                );
-                super::dispatch_event(super::BlePeerEvent::PeripheralUnavailable {
-                    reason: reason.clone(),
-                });
-                return Err(reason);
+                ));
             }
         };
 
@@ -4269,25 +4401,79 @@ mod linux_peripheral {
         let adv_handle = match adapter.advertise(adv).await {
             Ok(h) => h,
             Err(e) => {
-                let reason = format!(
+                return Round::Failed(format!(
                     "Linux BLE advertising rejected: {e}. \
                      Check `journalctl -u bluetooth` for the kernel mgmt status — \
                      `Invalid Parameters` typically means the adv data overflowed \
                      31 bytes; other statuses point to BlueZ/controller config. \
                      Mesh continues central-only."
-                );
-                super::dispatch_event(super::BlePeerEvent::PeripheralUnavailable {
-                    reason: reason.clone(),
-                });
-                return Err(reason);
+                ));
             }
         };
 
-        if let Ok(mut slot) = handles_slot().lock() {
+        {
+            let mut slot = handles_slot().lock_unpoisoned();
+            if !generation_is_current(generation) {
+                // Dropping the handles unregisters them.
+                return Round::Waiting(RoleRadio::Ready);
+            }
             *slot = Some((app_handle, adv_handle));
         }
         tracing::info!("Linux BLE Peripheral: GATT app + advertising registered via bluer");
-        Ok(())
+        Round::Registered(session, adapter)
+    }
+
+    /// Return when the registration can no longer be trusted: the adapter
+    /// went away or off, or the periodic probe disagrees (bluetoothd
+    /// restarted, which drops our registration without telling us).
+    async fn watch_until_lost(session: &bluer::Session, adapter: &bluer::Adapter, generation: u64) {
+        use bluer::{AdapterEvent, AdapterProperty, SessionEvent};
+        use futures::StreamExt;
+        let name = adapter.name().to_string();
+        let mut session_events = match session.events().await {
+            Ok(stream) => stream.boxed(),
+            Err(_) => futures::stream::pending().boxed(),
+        };
+        let mut adapter_events = match adapter.events().await {
+            Ok(stream) => stream.boxed(),
+            Err(_) => futures::stream::pending().boxed(),
+        };
+        let mut probe = tokio::time::interval(PROBE_INTERVAL);
+        probe.tick().await;
+        loop {
+            tokio::select! {
+                event = session_events.next() => match event {
+                    Some(SessionEvent::AdapterRemoved(removed)) if removed == name => return,
+                    None => return,
+                    _ => {}
+                },
+                event = adapter_events.next() => match event {
+                    Some(AdapterEvent::PropertyChanged(AdapterProperty::Powered(false))) | None => return,
+                    _ => {}
+                },
+                _ = probe.tick() => {
+                    if !generation_is_current(generation) {
+                        return;
+                    }
+                    let healthy = matches!(adapter.is_powered().await, Ok(true))
+                        && adapter
+                            .active_advertising_instances()
+                            .await
+                            .is_ok_and(|count| count > 0);
+                    if !healthy {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop this round's registration and the state tied to it. The inbound
+    /// channel belongs to the session and is left alone.
+    async fn retire_registration() {
+        drop(handles_slot().lock_unpoisoned().take());
+        notifier_map().lock().await.clear();
+        writer_mtus().lock_unpoisoned().clear();
     }
 
     async fn build_service(service_uuid: Uuid, rx_uuid: Uuid, tx_uuid: Uuid) -> Service {
@@ -4414,11 +4600,9 @@ mod windows_peripheral {
     //!
     //! Writes from connected centrals route through a per-process
     //! (peer_address, data) channel that the spawn function's reassembler
-    //! consumes, matching the Apple/Android/Linux shape. Notifications are
-    //! driven by the outbound fan-out through `notify_tx` — bluer-style,
-    //! one notifier per characteristic UUID (the common 1-central-per-char
-    //! case; Windows doesn't surface the subscriber identity in the subscribe
-    //! event without extra plumbing).
+    //! consumes, matching the Apple/Android/Linux shape. The outbound fan-out
+    //! notifies each subscribed client on its own, sized to it, and skips the
+    //! client a packet came from.
     use super::*;
     use std::sync::{Mutex, OnceLock};
     use tokio::sync::mpsc;
@@ -4509,23 +4693,24 @@ mod windows_peripheral {
         service_uuid: uuid::Uuid,
         rx_uuid: uuid::Uuid,
         tx_uuid: uuid::Uuid,
-    ) -> Result<(GattServiceProvider, GattLocalCharacteristic), String> {
+    ) -> Result<(GattServiceProvider, GattLocalCharacteristic), StartError> {
         let svc_guid = uuid_to_guid(service_uuid);
         let create_result = GattServiceProvider::CreateAsync(svc_guid)
-            .map_err(|e| format!("GattServiceProvider::CreateAsync call: {e}"))?
-            .get()
-            .map_err(|e| format!("GattServiceProvider::CreateAsync get: {e}"))?;
-        if create_result
-            .Error()
-            .map_err(|e| format!("CreateResult.Error(): {e}"))?
-            .0
-            != 0
-        {
-            return Err(format!(
-                "GattServiceProvider creation returned BluetoothError {:?} — likely missing MSIX \
-                 packaging or `bluetoothGenericAttributeProfile` capability",
-                create_result.Error().ok()
-            ));
+            .and_then(|op| op.get())
+            .map_err(|e| StartError {
+                permanent: super::winrt_failure_is_permanent(None, Some(e.code().0)),
+                reason: format!("GattServiceProvider::CreateAsync: {e}"),
+            })?;
+        let error = create_result.Error().map(|e| e.0).unwrap_or(-1);
+        if error != 0 {
+            return Err(StartError {
+                permanent: super::winrt_failure_is_permanent(Some(error), None),
+                reason: format!(
+                    "GattServiceProvider creation returned BluetoothError {error}; \
+                     an unpackaged app needs the MSIX build and the \
+                     `bluetoothGenericAttributeProfile` capability"
+                ),
+            });
         }
         let provider = create_result
             .ServiceProvider()
@@ -4575,7 +4760,7 @@ mod windows_peripheral {
                 .DeviceId()
                 .ok()
                 .and_then(|d| d.Id().ok())
-                .map(|s| s.to_string())
+                .map(|id| peer_address(&id))
                 .unwrap_or_default();
             let request = args.GetRequestAsync()?.get()?;
             let buf = request.Value()?;
@@ -4667,88 +4852,161 @@ mod windows_peripheral {
         Ok((provider, tx_char))
     }
 
-    pub async fn start_advertising(_identity_hash: &[u8]) -> Result<(), String> {
-        // WinRT GATT setup uses `.get()` internally (see
-        // build_and_start_service) because windows 0.58 `IAsyncOperation`
-        // doesn't play well with `.await`. Hop to spawn_blocking so the
-        // tokio executor isn't parked for the ~tens of ms each service
-        // registration takes.
+    pub(super) struct StartError {
+        permanent: bool,
+        reason: String,
+    }
 
-        // Attempt Ratspeak service first. If CreateAsync fails because the
-        // app is unpackaged (AccessDenied), surface a user-friendly error
-        // and bail — further service creates would just repeat the failure.
-        let ratspeak = match tokio::task::spawn_blocking(move || {
-            build_and_start_service(
-                super::RATSPEAK_SERVICE_UUID,
-                super::RATSPEAK_RX_UUID,
-                super::RATSPEAK_TX_UUID,
-            )
-        })
-        .await
-        .map_err(|e| format!("Ratspeak GATT spawn_blocking join: {e}"))?
-        {
-            Ok(r) => r,
-            Err(e) => {
-                super::dispatch_event(BlePeerEvent::PeripheralUnavailable {
-                    reason: format!(
-                        "Windows BLE peripheral unavailable (install the MSIX build for discoverability): {e}"
-                    ),
-                });
-                return Err(e);
+    impl From<String> for StartError {
+        fn from(reason: String) -> Self {
+            Self {
+                permanent: false,
+                reason,
             }
-        };
-        let mut tx_chars = std::collections::HashMap::new();
-        tx_chars.insert(super::RATSPEAK_TX_UUID, ratspeak.1);
-
-        let inner = Inner {
-            provider: ratspeak.0,
-            tx_chars,
-        };
-        if let Ok(mut slot) = inner_slot().lock() {
-            *slot = Some(inner);
         }
-        tracing::info!(
-            target: "ble_trace",
-            step = "windows_peripheral.start",
-            "Windows BLE Peripheral: GattServiceProvider registered + advertising"
-        );
+    }
+
+    const PROBE_INTERVAL: Duration = Duration::from_secs(15);
+    const BACKOFF_MIN: Duration = Duration::from_secs(5);
+    const BACKOFF_MAX: Duration = Duration::from_secs(300);
+    const ADDRESS_CACHE_CAP: usize = 64;
+
+    /// WinRT device id → the address btleplug's central uses for the same
+    /// device, so anti-echo matches across roles. Cleared at stop.
+    fn address_cache() -> &'static Mutex<HashMap<String, String>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// The peer key for a device id: its Bluetooth address when it resolves,
+    /// else the id itself. Blocks on WinRT the first time per device.
+    fn peer_address(device_id: &windows::core::HSTRING) -> String {
+        let id = device_id.to_string();
+        if let Some(address) = address_cache().lock_unpoisoned().get(&id) {
+            return address.clone();
+        }
+        let resolved = windows::Devices::Bluetooth::BluetoothLEDevice::FromIdAsync(device_id)
+            .and_then(|op| op.get())
+            .and_then(|device| {
+                let address = device.BluetoothAddress();
+                let _ = device.Close();
+                address
+            })
+            .ok()
+            .and_then(super::format_winrt_address);
+        let address = resolved.unwrap_or_else(|| id.clone());
+        let mut cache = address_cache().lock_unpoisoned();
+        if cache.len() >= ADDRESS_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(id, address.clone());
+        address
+    }
+
+    /// Start the GATT server supervisor for this session. It restarts the
+    /// provider after the radio or advertisement goes away, and gives up for
+    /// good on errors that can't change (an unpackaged app).
+    pub async fn start_advertising(generation: u64) -> Result<(), String> {
+        track_child_task(generation, tokio::spawn(supervise(generation)));
         Ok(())
     }
 
-    pub async fn stop_advertising() -> Result<(), String> {
-        let inner = {
-            if let Ok(mut slot) = inner_slot().lock() {
-                slot.take()
-            } else {
-                None
+    async fn supervise(generation: u64) {
+        let mut backoff = BACKOFF_MIN;
+        let mut reported: Option<String> = None;
+        while generation_is_current(generation) {
+            let started = tokio::task::spawn_blocking(|| {
+                build_and_start_service(
+                    super::RATSPEAK_SERVICE_UUID,
+                    super::RATSPEAK_RX_UUID,
+                    super::RATSPEAK_TX_UUID,
+                )
+            })
+            .await
+            .unwrap_or_else(|e| Err(StartError::from(format!("GATT start join: {e}"))));
+            match started {
+                Ok((provider, tx_char)) => {
+                    let mut tx_chars = std::collections::HashMap::new();
+                    tx_chars.insert(super::RATSPEAK_TX_UUID, tx_char);
+                    {
+                        let mut slot = inner_slot().lock_unpoisoned();
+                        if !generation_is_current(generation) {
+                            let _ = provider.StopAdvertising();
+                            return;
+                        }
+                        *slot = Some(Inner { provider, tx_chars });
+                    }
+                    tracing::info!(
+                        target: "ble_trace",
+                        step = "windows_peripheral.start",
+                        "Windows BLE Peripheral: GattServiceProvider registered + advertising"
+                    );
+                    report_role(Role::Peripheral, Some(RoleRadio::Ready));
+                    backoff = BACKOFF_MIN;
+                    reported = None;
+                    watch_until_lost(generation).await;
+                    stop_advertising().await.ok();
+                    report_role(Role::Peripheral, Some(RoleRadio::Unavailable));
+                }
+                Err(StartError { permanent, reason }) => {
+                    if reported.as_deref() != Some(reason.as_str()) {
+                        tracing::warn!("Windows BLE peripheral unavailable: {reason}");
+                        dispatch_event(BlePeerEvent::PeripheralUnavailable {
+                            reason: format!("Windows BLE peripheral unavailable: {reason}"),
+                        });
+                        reported = Some(reason);
+                    }
+                    report_role(Role::Peripheral, Some(RoleRadio::Unavailable));
+                    if permanent {
+                        return;
+                    }
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                }
             }
-        };
+        }
+    }
+
+    /// Return when the advertisement stops or aborts (radio off, adapter
+    /// gone) or the session ends.
+    async fn watch_until_lost(generation: u64) {
+        use windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProviderAdvertisementStatus as Status;
+        loop {
+            tokio::time::sleep(PROBE_INTERVAL).await;
+            if !generation_is_current(generation) {
+                return;
+            }
+            let status = inner_slot()
+                .lock_unpoisoned()
+                .as_ref()
+                .and_then(|inner| inner.provider.AdvertisementStatus().ok());
+            if !matches!(
+                status,
+                Some(Status::Started | Status::StartedWithoutAllAdvertisementData)
+            ) {
+                return;
+            }
+        }
+    }
+
+    pub async fn stop_advertising() -> Result<(), String> {
+        let inner = inner_slot().lock_unpoisoned().take();
+        address_cache().lock_unpoisoned().clear();
         let Some(inner) = inner else {
-            tracing::debug!(
-                target: "ble_trace",
-                step = "windows_peripheral.stop.noop",
-                "Windows BLE Peripheral: stop_advertising with no active provider"
-            );
             return Ok(());
         };
-        // Mirror the start path: WinRT GattServiceProvider calls block until
-        // the publisher state actually transitions, and on a busy radio the
-        // synchronous StopAdvertising() can take long enough to stall the
-        // Tokio executor. Drop the providers from inside spawn_blocking so the
-        // OS confirms the advertisement is down before this future resolves;
-        // otherwise a rapid disable->enable can race with the kernel still
-        // releasing the prior publisher.
+        // WinRT GattServiceProvider calls block until the publisher state
+        // actually transitions; drop it from spawn_blocking so a fast
+        // disable→enable can't race the OS releasing the old publisher.
         if let Err(e) = tokio::task::spawn_blocking(move || {
             if let Err(e) = inner.provider.StopAdvertising() {
                 tracing::warn!(
                     target: "ble_trace",
                     step = "windows_peripheral.stop.ratspeak_err",
                     err = %e,
-                    "Windows BLE Peripheral: Ratspeak StopAdvertising failed"
+                    "Windows BLE Peripheral: StopAdvertising failed"
                 );
             }
-            // Dropping Inner releases the provider + characteristics (their
-            // event handlers detach automatically via the WinRT refcount).
             drop(inner);
         })
         .await
@@ -4757,7 +5015,7 @@ mod windows_peripheral {
                 target: "ble_trace",
                 step = "windows_peripheral.stop.join_err",
                 err = %e,
-                "Windows BLE Peripheral: StopAdvertising spawn_blocking join failed"
+                "Windows BLE Peripheral: StopAdvertising join failed"
             );
         }
         tracing::info!(
@@ -4768,89 +5026,74 @@ mod windows_peripheral {
         Ok(())
     }
 
-    /// Outbound notify on a specific TX characteristic. Broadcasts to all
-    /// currently-subscribed clients (Windows doesn't address individual
-    /// subscribers from the provider side without per-client plumbing we
-    /// don't yet need). Returns true if the notify was queued.
-    pub fn notify_tx(char_uuid: uuid::Uuid, data: &[u8]) -> bool {
-        let Some(slot) = INNER.get() else {
-            return false;
-        };
-        let guard = match slot.lock() {
-            Ok(g) => g,
-            Err(_) => return false,
-        };
-        let Some(inner) = guard.as_ref() else {
-            return false;
-        };
-        let Some(tx_char) = inner.tx_chars.get(&char_uuid) else {
-            return false;
-        };
-        let writer = match DataWriter::new() {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!(
-                    target: "ble_trace",
-                    step = "windows_notify.writer_err",
-                    %char_uuid,
-                    err = %e,
-                    "Windows BLE notify: DataWriter::new failed"
-                );
-                return false;
+    /// One subscribed central: its peer key and notification size.
+    pub struct Subscriber {
+        client: windows::Devices::Bluetooth::GenericAttributeProfile::GattSubscribedClient,
+        pub address: String,
+        pub frame_limit: usize,
+    }
+
+    /// The subscribers of a TX characteristic. Blocks on WinRT the first time
+    /// a device's address is resolved; call it from a blocking thread.
+    pub fn subscribers(char_uuid: uuid::Uuid) -> Vec<Subscriber> {
+        let clients = {
+            let guard = inner_slot().lock_unpoisoned();
+            let Some(tx_char) = guard
+                .as_ref()
+                .and_then(|inner| inner.tx_chars.get(&char_uuid))
+            else {
+                return Vec::new();
+            };
+            match tx_char.SubscribedClients() {
+                Ok(clients) => clients,
+                Err(_) => return Vec::new(),
             }
         };
-        if let Err(e) = writer.WriteBytes(data) {
-            tracing::warn!(
-                target: "ble_trace",
-                step = "windows_notify.write_bytes_err",
-                %char_uuid,
-                err = %e,
-                "Windows BLE notify: WriteBytes failed"
-            );
+        (0..clients.Size().unwrap_or(0))
+            .filter_map(|i| clients.GetAt(i).ok())
+            .filter_map(|client| {
+                let id = client.Session().ok()?.DeviceId().ok()?.Id().ok()?;
+                let frame_limit = client
+                    .MaxNotificationSize()
+                    .map(|size| usize::from(size).clamp(20, usize::from(TARGET_MTU) - 3))
+                    .unwrap_or(20);
+                Some(Subscriber {
+                    address: peer_address(&id),
+                    client,
+                    frame_limit,
+                })
+            })
+            .collect()
+    }
+
+    /// Notify one subscriber. Returns false if it couldn't be queued.
+    pub fn notify_subscriber(char_uuid: uuid::Uuid, subscriber: &Subscriber, data: &[u8]) -> bool {
+        let guard = inner_slot().lock_unpoisoned();
+        let Some(tx_char) = guard
+            .as_ref()
+            .and_then(|inner| inner.tx_chars.get(&char_uuid))
+        else {
             return false;
-        }
-        let buf = match writer.DetachBuffer() {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(
-                    target: "ble_trace",
-                    step = "windows_notify.detach_err",
-                    %char_uuid,
-                    err = %e,
-                    "Windows BLE notify: DetachBuffer failed"
-                );
-                return false;
-            }
         };
-        match tx_char.NotifyValueAsync(&buf) {
+        let buffer = DataWriter::new().and_then(|writer| {
+            writer.WriteBytes(data)?;
+            writer.DetachBuffer()
+        });
+        match buffer
+            .and_then(|buf| tx_char.NotifyValueForSubscribedClientAsync(&buf, &subscriber.client))
+        {
             Ok(_op) => true,
             Err(e) => {
                 tracing::warn!(
                     target: "ble_trace",
                     step = "windows_notify.notify_err",
-                    %char_uuid,
+                    peer = %subscriber.address,
                     err = %e,
-                    "Windows BLE notify: NotifyValueAsync failed"
+                    "Windows BLE notify failed"
                 );
                 false
             }
         }
-    }
-
-    /// Smallest notification payload among the characteristic's subscribers;
-    /// `NotifyValueAsync` sends one value to all of them.
-    pub fn notify_payload_limit(char_uuid: uuid::Uuid) -> Option<usize> {
-        let guard = INNER.get()?.lock().ok()?;
-        let clients = guard
-            .as_ref()?
-            .tx_chars
-            .get(&char_uuid)?
-            .SubscribedClients()
-            .ok()?;
-        (0..clients.Size().unwrap_or(0))
-            .filter_map(|i| clients.GetAt(i).ok()?.MaxNotificationSize().ok())
-            .map(|size| usize::from(size).clamp(20, usize::from(TARGET_MTU) - 3))
-            .min()
     }
 
     /// Best-effort count of currently-subscribed clients across both TX
@@ -4999,6 +5242,161 @@ async fn disconnect_central_peripherals() {
     }
 }
 
+/// A WinRT GATT server failure that retrying can't fix: no package identity
+/// (unpackaged apps get `E_ACCESSDENIED`), or Bluetooth that policy, hardware
+/// or consent rules out. Radio off, busy or other errors are worth a retry.
+#[cfg(any(test, target_os = "windows"))]
+fn winrt_failure_is_permanent(bluetooth_error: Option<i32>, hresult: Option<i32>) -> bool {
+    const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
+    // BluetoothError: DisabledByPolicy 5, NotSupported 6, ConsentRequired 8,
+    // TransportNotSupported 9.
+    hresult == Some(E_ACCESSDENIED) || matches!(bluetooth_error, Some(5 | 6 | 8 | 9))
+}
+
+/// Format a 48-bit WinRT Bluetooth address the way btleplug names devices.
+#[cfg(all(feature = "ble", any(test, target_os = "windows")))]
+fn format_winrt_address(address: u64) -> Option<String> {
+    btleplug::api::BDAddr::try_from(address)
+        .ok()
+        .map(|address| address.to_string())
+}
+
+/// Linux can switch the radio on (owner rule in [`PowerRule`]); WinRT can't.
+#[cfg(all(feature = "ble", any(target_os = "linux", target_os = "windows")))]
+const CENTRAL_CAN_POWER_RADIO: bool = cfg!(target_os = "linux");
+
+/// Find the adapter if needed, then see whether it is present and powered.
+/// Linux reads power through BlueZ: btleplug's state call reports errors as
+/// "off", and its scan would power the adapter on by itself.
+#[cfg(all(feature = "ble", any(target_os = "linux", target_os = "windows")))]
+async fn central_radio_probe(adapter: &mut Option<btleplug::platform::Adapter>) -> RadioProbe {
+    if adapter.is_none() {
+        *adapter = crate::ble_rnode::get_adapter().await.ok();
+    }
+    let Some(current) = adapter.as_ref() else {
+        return RadioProbe::Missing;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let _ = current;
+        linux_radio::probe().await
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use btleplug::api::{Central as _, CentralState};
+        match current.adapter_state().await {
+            Ok(CentralState::PoweredOff) => RadioProbe::Off,
+            Ok(_) => RadioProbe::On,
+            Err(_) => RadioProbe::Missing,
+        }
+    }
+}
+
+#[cfg(all(feature = "ble", any(target_os = "linux", target_os = "windows")))]
+async fn central_power_on() {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = linux_radio::power_on().await {
+        tracing::warn!(error = %e, "BLE mesh: could not switch the Bluetooth radio on");
+    }
+}
+
+/// BlueZ reads through `bluer`, on the adapter `bluer` and the central both
+/// pick (`hci0`, else the lowest name).
+#[cfg(all(feature = "ble", target_os = "linux"))]
+mod linux_radio {
+    use super::RadioProbe;
+
+    async fn session() -> Result<bluer::Session, String> {
+        static SESSION: tokio::sync::Mutex<Option<bluer::Session>> =
+            tokio::sync::Mutex::const_new(None);
+        let mut slot = SESSION.lock().await;
+        if let Some(session) = slot.as_ref() {
+            return Ok(session.clone());
+        }
+        let session = bluer::Session::new()
+            .await
+            .map_err(|e| format!("bluer session: {e}"))?;
+        *slot = Some(session.clone());
+        Ok(session)
+    }
+
+    pub(super) async fn probe() -> RadioProbe {
+        let Ok(session) = session().await else {
+            return RadioProbe::Missing;
+        };
+        let Ok(adapter) = session.default_adapter().await else {
+            return RadioProbe::Missing;
+        };
+        match adapter.is_powered().await {
+            Ok(true) => RadioProbe::On,
+            Ok(false) => RadioProbe::Off,
+            Err(_) => RadioProbe::Missing,
+        }
+    }
+
+    pub(super) async fn power_on() -> Result<(), String> {
+        let session = session().await?;
+        let adapter = session.default_adapter().await.map_err(|e| e.to_string())?;
+        adapter.set_powered(true).await.map_err(|e| e.to_string())
+    }
+}
+
+/// Why a desktop connect didn't produce a link. Only `Failed` is the peer's
+/// fault and counts toward reconnect backoff.
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+#[derive(Debug)]
+enum ConnectError {
+    /// Our previous link to this address is still closing.
+    Busy,
+    /// The session ended while connecting.
+    Cancelled,
+    Failed(String),
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("previous connection still closing"),
+            Self::Cancelled => f.write_str("connection cancelled"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+impl ConnectError {
+    fn counts_toward_backoff(&self) -> bool {
+        matches!(self, Self::Failed(_))
+    }
+}
+
+/// Bound a GATT write, so a wedged stack can't hang a connection's loop.
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+async fn bounded_write<E: std::fmt::Display>(
+    write: impl std::future::Future<Output = Result<(), E>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(PEER_WRITE_TIMEOUT, write).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("write timed out".into()),
+    }
+}
+
+/// Addresses whose desktop link is still held (open or closing); the scan
+/// loop skips them without counting a failure.
+#[cfg(all(
+    feature = "ble",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+fn held_central_addresses() -> Vec<String> {
+    central_peripherals()
+        .lock_unpoisoned()
+        .keys()
+        .cloned()
+        .collect()
+}
+
 /// Connect to a discovered mesh peer and subscribe to TX notifications.
 ///
 /// No BLE-level identity exchange. Identity is learned later from the first
@@ -5015,9 +5413,16 @@ async fn connect_mesh_peer(
     adapter: &btleplug::platform::Adapter,
     peer: &BlePeer,
     generation: u64,
-) -> Result<MeshPeerConnection, String> {
+) -> Result<MeshPeerConnection, ConnectError> {
     use crate::ble_connect::{operation, while_current};
     use btleplug::api::{Central, Peripheral as _};
+    let failed = |reason: String| {
+        if generation_is_current(generation) {
+            ConnectError::Failed(reason)
+        } else {
+            ConnectError::Cancelled
+        }
+    };
 
     let peripheral = while_current(
         async {
@@ -5041,7 +5446,8 @@ async fn connect_mesh_peer(
         },
         || generation_is_current(generation),
     )
-    .await?;
+    .await
+    .map_err(failed)?;
 
     static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
     let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
@@ -5050,18 +5456,17 @@ async fn connect_mesh_peer(
     // by interface teardown. Checking the generation under the registry lock
     // prevents a stopped generation from inserting after teardown drained it.
     {
-        let mut reg = central_peripherals()
-            .lock()
-            .map_err(|_| "BLE registry unavailable")?;
+        let mut reg = central_peripherals().lock_unpoisoned();
         if !generation_is_current(generation) {
-            return Err("BLE connection cancelled".into());
+            return Err(ConnectError::Cancelled);
         }
         reserve_central_peripheral(
             &mut reg,
             peer.ble_address.clone(),
             connection_id,
             peripheral.clone(),
-        )?;
+        )
+        .map_err(|_| ConnectError::Busy)?;
     }
 
     let result = while_current(
@@ -5118,7 +5523,7 @@ async fn connect_mesh_peer(
         // up by teardown. A later generation owns its own entry and cleanup.
         disconnect_central_peripheral(&peer.ble_address, connection_id).await;
     }
-    result
+    result.map_err(failed)
 }
 
 #[cfg(all(
@@ -5175,6 +5580,7 @@ fn mesh_gatt_characteristics(
 fn remembered_peer_candidate(
     peers: &[BlePeer],
     connected: &HashMap<String, Arc<AtomicBool>>,
+    held: &[String],
     recent: &RecentlyDisconnected,
 ) -> Option<BlePeer> {
     if connected.len() >= MAX_PEERS {
@@ -5195,6 +5601,7 @@ fn remembered_peer_candidate(
                 .iter()
                 .any(|p| p.ble_address.eq_ignore_ascii_case(&address))
             || connected.keys().any(|a| a.eq_ignore_ascii_case(&address))
+            || held.iter().any(|a| a.eq_ignore_ascii_case(&address))
             || reconnect_in_backoff(recent, &address)
         {
             continue;
@@ -5261,6 +5668,9 @@ struct PeerReadLoopCtx {
     peer_writer_lease_id: u64,
     recently_disconnected: RecentlyDisconnected,
     anti_loop: AntiLoopMap,
+    /// Signalled when the write loop marks the peer offline, so this loop
+    /// releases the link at once instead of at its next keepalive tick.
+    closed: Arc<tokio::sync::Notify>,
 }
 
 #[cfg(all(
@@ -5278,6 +5688,7 @@ async fn peer_read_loop(conn: MeshPeerConnection, ctx: PeerReadLoopCtx) {
         peer_writer_lease_id,
         recently_disconnected,
         anti_loop,
+        closed,
     } = ctx;
     let peer_address: String = conn.ble_address.clone();
     use btleplug::api::Peripheral as _;
@@ -5301,12 +5712,13 @@ async fn peer_read_loop(conn: MeshPeerConnection, ctx: PeerReadLoopCtx) {
 
         let notification = tokio::select! {
             n = notification_stream.next() => n,
+            _ = closed.notified() => continue,
             _ = tokio::time::sleep(KEEPALIVE_INTERVAL) => {
                 // Send keepalive ping (1-byte 0x00)
-                if let Err(e) = conn.peripheral.write(
+                if let Err(e) = bounded_write(conn.peripheral.write(
                     &conn.rx_char, &[0x00],
                     btleplug::api::WriteType::WithoutResponse
-                ).await {
+                )).await {
                     missed_keepalives += 1;
                     tracing::warn!(
                         target: "ble_trace",
@@ -5438,6 +5850,7 @@ async fn peer_write_loop(
     peer_address: String,
     anti_loop: AntiLoopMap,
     generation: u64,
+    closed: Arc<tokio::sync::Notify>,
 ) {
     // Coarse announce-relay counter: every 5 successful writes we log enough
     // detail to diagnose drop patterns without enabling verbose logging.
@@ -5493,6 +5906,7 @@ async fn peer_write_loop(
                     "BLE mesh peer write failed"
                 );
                 peer_online.store(false, Ordering::SeqCst);
+                closed.notify_one();
                 return;
             }
             pace_after_ble_fragment(idx, fragments.len()).await;
@@ -5551,7 +5965,7 @@ pub async fn spawn_ble_peer_interface(
     let identity_hash = config.identity_hash.clone();
     let peripheral_name = name.clone();
     *peripheral_start_slot().lock_unpoisoned() = Some(tokio::spawn(async move {
-        if let Err(e) = start_peripheral(&identity_hash).await {
+        if let Err(e) = start_peripheral_session(&identity_hash, generation).await {
             tracing::warn!(name = %peripheral_name, error = %e, "BLE Peripheral start failed, running Central-only");
         }
     }));
@@ -5811,25 +6225,29 @@ pub async fn spawn_ble_peer_interface(
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    // WinRT GattLocalCharacteristic.NotifyValueAsync broadcasts to
-                    // every subscribed client; we do not yet track per-client
-                    // device ids (NotifyValueForSubscribedClientAsync +
-                    // SubscribedClientsChanged), so as on Linux there is NO
-                    // per-subscriber anti-loop or dual-role dedupe here. A
-                    // dual-role peer receives each packet twice; transport dedups
-                    // it, so the cost is airtime only. Per-client routing rides
-                    // with the deferred per-peer child-interface work.
-                    if let Some(limit) = windows_peripheral::notify_payload_limit(RATSPEAK_TX_UUID)
-                    {
-                        let frags = fragment_packet(&payload, limit);
+                    // Each client on its own: sized to it, and never echoing a
+                    // packet back to the device it came from.
+                    let subscribers = tokio::task::spawn_blocking(|| {
+                        windows_peripheral::subscribers(RATSPEAK_TX_UUID)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    for subscriber in &subscribers {
+                        if !anti_loop_should_send(&anti_loop_fan, &subscriber.address, &payload) {
+                            continue;
+                        }
+                        let frags = fragment_packet(&payload, subscriber.frame_limit);
                         for (idx, frag) in frags.iter().enumerate() {
-                            if !windows_peripheral::notify_tx(RATSPEAK_TX_UUID, frag) {
+                            if !windows_peripheral::notify_subscriber(
+                                RATSPEAK_TX_UUID,
+                                subscriber,
+                                frag,
+                            ) {
                                 break;
                             }
                             pace_after_ble_fragment(idx, frags.len()).await;
                         }
                     }
-                    let _ = &anti_loop_fan; // per-subscriber filtering not available here
                 }
                 #[cfg(target_os = "android")]
                 {
@@ -5930,32 +6348,45 @@ pub async fn spawn_ble_peer_interface(
             let mut connected_addrs: HashMap<String, Arc<AtomicBool>> = HashMap::new();
             let mut scan_interval = SCAN_ACTIVE_INTERVAL;
 
-            // Get adapter once, reuse for all scans. bluetoothd or the adapter
-            // can come up after us, so keep trying rather than give up for good.
-            let adapter = {
-                let mut warned = false;
-                loop {
-                    if !generation_is_current(generation) {
-                        return;
-                    }
-                    match crate::ble_rnode::get_adapter().await {
-                        Ok(a) => break a,
-                        Err(e) => {
-                            if !warned {
-                                tracing::warn!(error = %e, "BLE mesh: no adapter yet, Central role retrying");
-                                warned = true;
-                            }
-                            tokio::time::sleep(ADAPTER_RETRY_INTERVAL).await;
-                        }
-                    }
-                }
-            };
+            // The adapter is looked up again after it goes missing or a scan
+            // fails, so a replugged dongle or restarted bluetoothd recovers.
+            let mut adapter: Option<btleplug::platform::Adapter> = None;
+            let mut power = PowerRule::new(CENTRAL_CAN_POWER_RADIO);
+            let mut warned_missing = false;
+            let mut scan_failing = false;
 
             loop {
                 if !generation_is_current(generation) {
                     tracing::info!("BLE mesh Central scan loop: shutdown signal, exiting");
                     break;
                 }
+
+                let probe = central_radio_probe(&mut adapter).await;
+                match power.on_probe(probe, CENTRAL_CAN_POWER_RADIO) {
+                    RadioAction::Run => {
+                        warned_missing = false;
+                        report_role(Role::Central, Some(RoleRadio::Ready));
+                    }
+                    RadioAction::PowerOn => {
+                        central_power_on().await;
+                        continue;
+                    }
+                    RadioAction::Wait(radio) => {
+                        if radio == RoleRadio::Unavailable {
+                            adapter = None;
+                            if !warned_missing {
+                                tracing::warn!("BLE mesh: no adapter yet, Central role retrying");
+                                warned_missing = true;
+                            }
+                        }
+                        report_role(Role::Central, Some(radio));
+                        tokio::time::sleep(ADAPTER_RETRY_INTERVAL).await;
+                        continue;
+                    }
+                }
+                let Some(scan_adapter) = adapter.clone() else {
+                    continue;
+                };
 
                 // Clean up disconnected peers
                 let previous_peer_count = connected_addrs.len();
@@ -5986,17 +6417,22 @@ pub async fn spawn_ble_peer_interface(
                 // would split caches and produce "Peer X no longer visible" on
                 // the connect attempt. Same root cause class as the macOS
                 // bypass at the central scan loop above.
-                match scan_mesh_peers_shared(&adapter, 3).await {
+                match scan_mesh_peers_shared(&scan_adapter, 3).await {
                     Ok(mut peers) => {
+                        scan_failing = false;
                         // Connect strongest-RSSI first so a crowded room fills
                         // the MAX_PEERS slots with the nearest peers instead of
                         // whatever scan order returned.
                         peers.sort_by_key(|p| std::cmp::Reverse(p.rssi));
                         let discovered_count = peers.len();
+                        let held = held_central_addresses();
                         #[cfg(target_os = "windows")]
-                        if let Some(peer) =
-                            remembered_peer_candidate(&peers, &connected_addrs, &recently_disc)
-                        {
+                        if let Some(peer) = remembered_peer_candidate(
+                            &peers,
+                            &connected_addrs,
+                            &held,
+                            &recently_disc,
+                        ) {
                             peers.push(peer);
                         }
                         // Active scan only when there is something to act on: an
@@ -6008,7 +6444,7 @@ pub async fn spawn_ble_peer_interface(
                         let have_candidate = has_connect_candidate(
                             peers.iter().map(|p| p.ble_address.as_str()),
                             &connected_addrs,
-                            &[],
+                            &held,
                             &recently_disc,
                         );
                         let next_interval =
@@ -6067,6 +6503,13 @@ pub async fn spawn_ble_peer_interface(
                                 );
                                 continue;
                             }
+                            // Our last link to it is still closing: not a failure.
+                            if held
+                                .iter()
+                                .any(|a| a.eq_ignore_ascii_case(&peer.ble_address))
+                            {
+                                continue;
+                            }
 
                             tracing::info!(
                                 target: "ble_trace",
@@ -6084,7 +6527,16 @@ pub async fn spawn_ble_peer_interface(
                             // No BLE-level identity exchange — identity is
                             // learned later from the first signed Reticulum
                             // announce that flows over the link.
-                            match connect_mesh_peer(&adapter, peer, generation).await {
+                            match connect_mesh_peer(&scan_adapter, peer, generation).await {
+                                Ok(conn) if !generation_is_current(generation) => {
+                                    // The session ended while connecting.
+                                    disconnect_central_peripheral(
+                                        &peer.ble_address,
+                                        conn.connection_id,
+                                    )
+                                    .await;
+                                    break;
+                                }
                                 Ok(conn) => {
                                     // Drop the wanted-reconnect entry now
                                     // that we've reconnected.
@@ -6113,6 +6565,8 @@ pub async fn spawn_ble_peer_interface(
                                     let online_w = peer_online.clone();
                                     let addr_w = peer.ble_address.clone();
                                     let anti_loop_w = anti_loop.clone();
+                                    let closed = Arc::new(tokio::sync::Notify::new());
+                                    let closed_w = closed.clone();
                                     track_child_task(
                                         generation,
                                         tokio::spawn(async move {
@@ -6125,6 +6579,7 @@ pub async fn spawn_ble_peer_interface(
                                                 addr_w,
                                                 anti_loop_w,
                                                 generation,
+                                                closed_w,
                                             )
                                             .await;
                                         }),
@@ -6154,6 +6609,7 @@ pub async fn spawn_ble_peer_interface(
                                                     peer_writer_lease_id,
                                                     recently_disconnected: recently_r,
                                                     anti_loop: anti_loop_r,
+                                                    closed,
                                                 },
                                             )
                                             .await;
@@ -6179,13 +6635,22 @@ pub async fn spawn_ble_peer_interface(
                                         error = %e,
                                         "BLE mesh peer connection failed"
                                     );
-                                    record_reconnect_failure(&recently_disc, &peer.ble_address);
+                                    if e.counts_toward_backoff() {
+                                        record_reconnect_failure(&recently_disc, &peer.ble_address);
+                                    }
                                 }
                             }
                         }
                     }
                     Err(e) => {
-                        tracing::debug!(error = %e, "BLE mesh scan cycle failed");
+                        if scan_failing {
+                            tracing::debug!(error = %e, "BLE mesh scan cycle failed");
+                        } else {
+                            tracing::warn!(error = %e, "BLE mesh scan cycle failed");
+                            scan_failing = true;
+                        }
+                        // Look the adapter up again before the next scan.
+                        adapter = None;
                     }
                 }
 
@@ -6902,24 +7367,29 @@ mod tests {
         let address = "AA:BB:CC:DD:11:01";
         seed_recently_disconnected(&recent, vec![address.to_owned(), "invalid-name".to_owned()]);
         let mut connected = HashMap::new();
-        let candidate = remembered_peer_candidate(&[], &connected, &recent).unwrap();
+        let candidate = remembered_peer_candidate(&[], &connected, &[], &recent).unwrap();
         assert_eq!(candidate.ble_address, address);
         assert!(candidate.identity_hash.is_empty());
         let mut visible = candidate.clone();
         visible.ble_address = address.to_lowercase();
-        assert!(remembered_peer_candidate(&[visible], &connected, &recent).is_none());
+        assert!(remembered_peer_candidate(&[visible], &connected, &[], &recent).is_none());
+        // A link to it that is still closing holds the address.
+        assert!(
+            remembered_peer_candidate(&[], &connected, &[address.to_lowercase()], &recent)
+                .is_none()
+        );
         connected.insert(address.to_lowercase(), Arc::new(AtomicBool::new(true)));
-        assert!(remembered_peer_candidate(&[], &connected, &recent).is_none());
+        assert!(remembered_peer_candidate(&[], &connected, &[], &recent).is_none());
         connected.clear();
         for i in 0..MAX_PEERS {
             connected.insert(format!("busy-{i}"), Arc::new(AtomicBool::new(true)));
         }
-        assert!(remembered_peer_candidate(&[], &connected, &recent).is_none());
+        assert!(remembered_peer_candidate(&[], &connected, &[], &recent).is_none());
         connected.clear();
         for _ in 0..RECONNECT_BACKOFF_FAILURES {
             record_reconnect_failure(&recent, address);
         }
-        assert!(remembered_peer_candidate(&[], &connected, &recent).is_none());
+        assert!(remembered_peer_candidate(&[], &connected, &[], &recent).is_none());
         recent.lock().unwrap().insert(
             address.into(),
             (
@@ -6927,12 +7397,12 @@ mod tests {
                 RECONNECT_BACKOFF_FAILURES,
             ),
         );
-        assert!(remembered_peer_candidate(&[], &connected, &recent).is_some());
+        assert!(remembered_peer_candidate(&[], &connected, &[], &recent).is_some());
         recent
             .lock()
             .unwrap()
             .insert(address.into(), (ago_or_skip!(RECONNECT_PRUNE_AFTER), 0));
-        assert!(remembered_peer_candidate(&[], &connected, &recent).is_none());
+        assert!(remembered_peer_candidate(&[], &connected, &[], &recent).is_none());
     }
 
     #[test]
@@ -6946,7 +7416,7 @@ mod tests {
             record_disconnect(&recent, churn);
         }
         assert_eq!(
-            remembered_peer_candidate(&[], &HashMap::new(), &recent)
+            remembered_peer_candidate(&[], &HashMap::new(), &[], &recent)
                 .unwrap()
                 .ble_address,
             other
@@ -7706,6 +8176,86 @@ mod tests {
         assert_eq!(peer_state(&health), PeerState::On);
         health.peers = 7;
         assert_eq!(peer_state(&health), PeerState::On);
+    }
+
+    #[test]
+    fn the_radio_is_powered_only_at_start_or_when_an_adapter_appears() {
+        let mut rule = PowerRule::new(true);
+        assert_eq!(rule.on_probe(RadioProbe::Off, true), RadioAction::PowerOn);
+        assert_eq!(rule.on_probe(RadioProbe::On, true), RadioAction::Run);
+        // Switched off while running: respected.
+        assert_eq!(
+            rule.on_probe(RadioProbe::Off, true),
+            RadioAction::Wait(RoleRadio::Off)
+        );
+        // A replugged adapter may be powered again.
+        assert_eq!(
+            rule.on_probe(RadioProbe::Missing, true),
+            RadioAction::Wait(RoleRadio::Unavailable)
+        );
+        assert_eq!(rule.on_probe(RadioProbe::Off, true), RadioAction::PowerOn);
+        // A failed power-on isn't retried.
+        assert_eq!(
+            rule.on_probe(RadioProbe::Off, true),
+            RadioAction::Wait(RoleRadio::Off)
+        );
+        // A platform that can't power the radio only reports it.
+        let mut rule = PowerRule::new(false);
+        assert_eq!(
+            rule.on_probe(RadioProbe::Off, false),
+            RadioAction::Wait(RoleRadio::Off)
+        );
+        assert_eq!(
+            rule.on_probe(RadioProbe::Missing, false),
+            RadioAction::Wait(RoleRadio::Unavailable)
+        );
+        assert_eq!(
+            rule.on_probe(RadioProbe::Off, false),
+            RadioAction::Wait(RoleRadio::Off)
+        );
+    }
+
+    #[test]
+    fn an_unpackaged_windows_server_is_not_retried() {
+        assert!(winrt_failure_is_permanent(
+            None,
+            Some(0x8007_0005_u32 as i32)
+        ));
+        assert!(winrt_failure_is_permanent(Some(6), None));
+        assert!(winrt_failure_is_permanent(Some(5), None));
+        // Radio off (DisabledByUser), radio missing, busy: retried.
+        assert!(!winrt_failure_is_permanent(Some(7), None));
+        assert!(!winrt_failure_is_permanent(Some(1), None));
+        assert!(!winrt_failure_is_permanent(Some(2), None));
+        assert!(!winrt_failure_is_permanent(
+            None,
+            Some(0x8000_4005_u32 as i32)
+        ));
+    }
+
+    #[test]
+    fn winrt_addresses_match_btleplug_names() {
+        assert_eq!(
+            format_winrt_address(0x0000_AABB_CCDD_EEFF).as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        assert_eq!(format_winrt_address(u64::MAX), None);
+    }
+
+    #[test]
+    fn only_a_real_connect_failure_counts_toward_backoff() {
+        assert!(ConnectError::Failed("refused".into()).counts_toward_backoff());
+        assert!(!ConnectError::Busy.counts_toward_backoff());
+        assert!(!ConnectError::Cancelled.counts_toward_backoff());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_write_times_out() {
+        let started = tokio::time::Instant::now();
+        let result = bounded_write(std::future::pending::<Result<(), String>>()).await;
+        assert_eq!(result, Err("write timed out".into()));
+        assert_eq!(started.elapsed(), PEER_WRITE_TIMEOUT);
+        assert_eq!(bounded_write(async { Ok::<(), String>(()) }).await, Ok(()));
     }
 
     #[test]
