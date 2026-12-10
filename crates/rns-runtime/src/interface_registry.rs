@@ -970,6 +970,11 @@ impl InterfaceShutdown {
         self.control_owner
     }
 
+    #[cfg(feature = "ble")]
+    pub(crate) fn online_flag(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.online.clone()
+    }
+
     pub(crate) fn mark_offline(&self) {
         if let Some(online) = &self.online {
             online.store(false, Ordering::SeqCst);

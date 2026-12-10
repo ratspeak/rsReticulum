@@ -78,8 +78,8 @@
       "tier": "candidate-stable",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-interface.txt",
-      "itemCount": 1584,
-      "sha256": "f097cd560f469c08360b5f0292dfd84a3dcfaa63fe56835bf3d360b894711d78"
+      "itemCount": 1585,
+      "sha256": "b9dda1ac1198faf7a9bf6f2aacc4dad6351627fcfdd1437cf8b104ee885f4bc8"
     },
     {
       "name": "rns-runtime",
@@ -491,7 +491,8 @@
         "pub const rns_interface::ble_peer::COLUMBA_TX_UUID: uuid::Uuid",
         "pub fn rns_interface::ble_central_lifecycle::classify_protocol(&[uuid::Uuid], uuid::Uuid, uuid::Uuid) -> core::option::Option<rns_interface::ble_central_lifecycle::AdvertisedProtocol>",
         "pub rns_interface::ble_central_lifecycle::AdvertisedProtocol::Columba",
-        "pub rns_interface::ble_peer::PeerProtocol::Columba"
+        "pub rns_interface::ble_peer::PeerProtocol::Columba",
+        "pub async fn rns_interface::ble_peer::spawn_ble_peer_interface(rns_interface::ble_peer::BlePeerConfig, rns_interface::traits::InterfaceId, tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, alloc::sync::Arc<core::sync::atomic::AtomicBool>, alloc::sync::Arc<tokio::sync::notify::Notify>, alloc::vec::Vec<alloc::string::String>) -> core::result::Result<rns_interface::traits::InterfaceHandle, rns_interface::traits::InterfaceError>"
       ],
       "rns-runtime": [
         "impl core::ops::drop::Drop for rns_runtime::buffer_stream::LinkSessionBufferReader",

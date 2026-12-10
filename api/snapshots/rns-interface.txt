@@ -354,9 +354,10 @@ pub fn rns_interface::ble_peer::new_recently_disconnected() -> rns_interface::bl
 pub fn rns_interface::ble_peer::reassemble_fragments(&[alloc::vec::Vec<u8>]) -> core::option::Option<alloc::vec::Vec<u8>>
 pub async fn rns_interface::ble_peer::scan_mesh_peers(u64) -> core::result::Result<alloc::vec::Vec<rns_interface::ble_peer::BlePeer>, alloc::string::String>
 pub fn rns_interface::ble_peer::seed_recently_disconnected(&rns_interface::ble_peer::RecentlyDisconnected, alloc::vec::Vec<alloc::string::String>)
-pub async fn rns_interface::ble_peer::spawn_ble_peer_interface(rns_interface::ble_peer::BlePeerConfig, rns_interface::traits::InterfaceId, tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, alloc::sync::Arc<core::sync::atomic::AtomicBool>, alloc::sync::Arc<tokio::sync::notify::Notify>, alloc::vec::Vec<alloc::string::String>) -> core::result::Result<rns_interface::traits::InterfaceHandle, rns_interface::traits::InterfaceError>
+pub async fn rns_interface::ble_peer::spawn_ble_peer_interface(rns_interface::ble_peer::BlePeerConfig, rns_interface::traits::InterfaceId, tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, alloc::sync::Arc<core::sync::atomic::AtomicBool>, alloc::sync::Arc<tokio::sync::notify::Notify>, alloc::vec::Vec<alloc::string::String>, core::option::Option<tokio::sync::mpsc::bounded::Sender<rns_interface::ble_peer::BlePeerEvent>>) -> core::result::Result<rns_interface::traits::InterfaceHandle, rns_interface::traits::InterfaceError>
 pub async fn rns_interface::ble_peer::start_peripheral(&[u8]) -> core::result::Result<(), alloc::string::String>
 pub async fn rns_interface::ble_peer::stop_ble_peer_interface()
+pub async fn rns_interface::ble_peer::stop_ble_peer_session(&alloc::sync::Arc<core::sync::atomic::AtomicBool>)
 pub async fn rns_interface::ble_peer::stop_peripheral() -> core::result::Result<(), alloc::string::String>
 pub type rns_interface::ble_peer::AntiLoopMap = alloc::sync::Arc<std::sync::poison::mutex::Mutex<std::collections::hash::map::HashMap<u64, (std::collections::hash::set::HashSet<alloc::string::String>, std::time::Instant)>>>
 pub type rns_interface::ble_peer::RecentlyDisconnected = alloc::sync::Arc<std::sync::poison::mutex::Mutex<std::collections::hash::map::HashMap<alloc::string::String, (std::time::Instant, u32)>>>

@@ -1363,12 +1363,72 @@ pub(crate) async fn get_adapter() -> Result<Adapter, InterfaceError> {
         ));
     }
 
-    let manager = bounded_ble_operation("manager init", Manager::new()).await?;
+    let manager = shared_manager().await?;
     let adapters = bounded_ble_operation("adapter enumeration", manager.adapters()).await?;
-    adapters
-        .into_iter()
-        .next()
+    pick_adapter(adapters)
+        .await
         .ok_or_else(|| InterfaceError::SendFailed("No BLE adapter found".into()))
+}
+
+/// One manager per process. On Linux each `Manager::new()` opens a D-Bus
+/// connection whose task btleplug never stops, so retrying with fresh ones
+/// (every scan or adapter retry) leaks connections. A failed init isn't
+/// cached, so D-Bus coming up late still recovers.
+async fn shared_manager() -> Result<Manager, InterfaceError> {
+    static MANAGER: tokio::sync::Mutex<Option<Manager>> = tokio::sync::Mutex::const_new(None);
+    let mut slot = MANAGER.lock().await;
+    if let Some(manager) = slot.as_ref() {
+        return Ok(manager.clone());
+    }
+    let manager = bounded_ble_operation("manager init", Manager::new()).await?;
+    *slot = Some(manager.clone());
+    Ok(manager)
+}
+
+/// On Linux, the adapter `bluer` (the GATT server) would pick: `hci0`, else
+/// the lowest name, so both roles use one radio. An adapter whose name can't
+/// be read (BlueZ omits `Modalias` on some controllers) is kept as a last
+/// resort rather than dropped. Elsewhere there is one adapter.
+async fn pick_adapter(adapters: Vec<Adapter>) -> Option<Adapter> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut named = Vec::with_capacity(adapters.len());
+        for adapter in adapters {
+            let name = adapter
+                .adapter_info()
+                .await
+                .ok()
+                .and_then(|info| info.split_whitespace().next().map(str::to_string));
+            named.push((name, adapter));
+        }
+        let names: Vec<Option<&str>> = named.iter().map(|(name, _)| name.as_deref()).collect();
+        let index = preferred_adapter_index(&names)?;
+        Some(named.swap_remove(index).1)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        adapters.into_iter().next()
+    }
+}
+
+/// `hci0` if present, else the lowest readable name, else the first.
+#[cfg(any(target_os = "linux", test))]
+fn preferred_adapter_index(names: &[Option<&str>]) -> Option<usize> {
+    if names.is_empty() {
+        return None;
+    }
+    names
+        .iter()
+        .position(|name| *name == Some("hci0"))
+        .or_else(|| {
+            names
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| name.map(|name| (name, index)))
+                .min()
+                .map(|(_, index)| index)
+        })
+        .or(Some(0))
 }
 
 /// Cheap "is there a BLE adapter?" probe with no `start_scan` side effect.
@@ -4750,6 +4810,22 @@ mod tests {
     use super::*;
     use crate::kiss;
     use crate::rnode;
+
+    #[test]
+    fn adapter_choice_matches_bluer() {
+        assert_eq!(preferred_adapter_index(&[]), None);
+        assert_eq!(
+            preferred_adapter_index(&[Some("hci1"), Some("hci0")]),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_adapter_index(&[Some("hci3"), Some("hci1")]),
+            Some(1)
+        );
+        // A controller without a readable name is still usable.
+        assert_eq!(preferred_adapter_index(&[None, Some("hci2")]), Some(1));
+        assert_eq!(preferred_adapter_index(&[None, None]), Some(0));
+    }
     use md5::{Digest, Md5};
 
     fn capability_eeprom(model: u8) -> Vec<u8> {

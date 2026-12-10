@@ -14,11 +14,13 @@
 //!
 //! ## Fragmentation
 //!
-//! Packets larger than (MTU - 3), and small packets whose first byte would
-//! collide with START / CONTINUE / END frame tags, use a 5-byte header
-//! `[type:1][seq:2-BE][total:2-BE]`. Reassembly timeout 30s. Small ambiguous
-//! packets are encoded as a two-frame START/END sequence instead of LONE so
-//! older reassemblers can still decode them.
+//! Packets larger than one frame (ATT MTU − 3), and small packets whose first
+//! byte would collide with START / CONTINUE / END frame tags, use a 5-byte
+//! header `[type:1][seq:2-BE][total:2-BE]`. Small ambiguous packets are encoded
+//! as a two-frame START/END sequence instead of LONE so older reassemblers can
+//! still decode them. Each (peer, role) stream holds one packet in progress:
+//! START always begins a new one, other fragments must follow in order, and a
+//! packet is dropped after 30 s or past twice the interface MTU.
 //!
 //! On the btleplug central backend (Linux/Windows), 15 seconds without a
 //! notification triggers a one-byte keepalive write. Three consecutive failed
@@ -40,6 +42,8 @@ use crate::traits::{
     InterfaceDirection, InterfaceError, InterfaceHandle, InterfaceId, InterfaceMode,
 };
 use rns_transport::messages::TransportMessage;
+
+use crate::LockUnpoisoned;
 
 // Peer writes RX, we notify TX. ID chars are legacy — no longer registered.
 pub const RATSPEAK_SERVICE_UUID: Uuid = Uuid::from_u128(0x13370001_c7cb_4de2_98de_5d87fa06443d);
@@ -550,12 +554,97 @@ pub(crate) fn dispatch_event(event: BlePeerEvent) {
     }
 }
 
-fn peer_state_for_count(peer_count: usize) -> PeerState {
-    if peer_count > 0 {
+/// One role's view of the radio. `None` in [`RadioHealth`] means the role
+/// isn't running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Off/PermissionNeeded/Unavailable are reported by the platform supervisors.
+pub(crate) enum RoleRadio {
+    Ready,
+    Off,
+    PermissionNeeded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Role {
+    Central,
+    Peripheral,
+}
+
+/// What both roles and the peer count say; the only source of `StatusChanged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RadioHealth {
+    central: Option<RoleRadio>,
+    peripheral: Option<RoleRadio>,
+    peers: usize,
+}
+
+impl RadioHealth {
+    const fn starting() -> Self {
+        Self {
+            central: Some(RoleRadio::Ready),
+            peripheral: Some(RoleRadio::Ready),
+            peers: 0,
+        }
+    }
+}
+
+/// A radio that is off or needs permission outranks the peer count.
+fn peer_state(health: &RadioHealth) -> PeerState {
+    let roles = [health.central, health.peripheral];
+    let running = roles.iter().flatten();
+    if running.clone().any(|r| *r == RoleRadio::Off) {
+        PeerState::BluetoothOff
+    } else if running.clone().any(|r| *r == RoleRadio::PermissionNeeded) {
+        PeerState::PermissionNeeded
+    } else if running.clone().count() > 0 && running.clone().all(|r| *r == RoleRadio::Unavailable) {
+        PeerState::Unavailable
+    } else if health.peers > 0 {
         PeerState::On
     } else {
         PeerState::Starting
     }
+}
+
+type HealthSlot = std::sync::Mutex<(RadioHealth, Option<(PeerState, usize)>)>;
+
+fn health_slot() -> &'static HealthSlot {
+    static HEALTH: std::sync::OnceLock<HealthSlot> = std::sync::OnceLock::new();
+    HEALTH.get_or_init(|| std::sync::Mutex::new((RadioHealth::starting(), None)))
+}
+
+/// Apply `update`, then publish only if the state or peer count changed.
+fn update_health(update: impl FnOnce(&mut RadioHealth)) {
+    let publish = {
+        let mut slot = health_slot().lock_unpoisoned();
+        update(&mut slot.0);
+        let next = (peer_state(&slot.0), slot.0.peers);
+        (slot.1 != Some(next)).then(|| {
+            slot.1 = Some(next);
+            next
+        })
+    };
+    if let Some((state, peers)) = publish {
+        dispatch_status_changed(state, peers);
+    }
+}
+
+fn report_peers(peers: usize) {
+    update_health(|health| health.peers = peers);
+}
+
+#[allow(dead_code)] // Called by the platform supervisors.
+pub(crate) fn report_role(role: Role, radio: Option<RoleRadio>) {
+    update_health(|health| match role {
+        Role::Central => health.central = radio,
+        Role::Peripheral => health.peripheral = radio,
+    });
+}
+
+fn reset_health() {
+    *health_slot().lock_unpoisoned() = (RadioHealth::starting(), None);
+    update_health(|_| {});
 }
 
 fn dispatch_status_changed(state: PeerState, peer_count: usize) {
@@ -577,16 +666,42 @@ pub(crate) fn running_flag() -> Arc<AtomicBool> {
         .clone()
 }
 
-/// Shared with the transport actor as the interface's `online` flag. Tracks
-/// real operational state (via [`dispatch_status_changed`]) rather than
-/// staying `true` forever, and is what Halt/Resume toggles. Distinct from
-/// `running_flag` (session lifecycle) so a Halt doesn't tear down the loops.
-static BLE_PEER_ONLINE: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+/// The one live session in this process. Its `online` flag is the interface
+/// handle's `online`: per session, so a stale handle's teardown can be told
+/// apart from the live one's, and marking it offline can't touch a newer one.
+struct Session {
+    online: Arc<AtomicBool>,
+}
+
+fn session_slot() -> &'static std::sync::Mutex<Option<Session>> {
+    static SESSION: std::sync::OnceLock<std::sync::Mutex<Option<Session>>> =
+        std::sync::OnceLock::new();
+    SESSION.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Held by every stop, and by spawn while it claims the session, so a spawn
+/// waits for an in-flight stop instead of racing it.
+fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
+    static LIFECYCLE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LIFECYCLE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// The peripheral role's start-up task. It runs outside the lifecycle lock;
+/// stop joins it before tearing the peripheral down.
+fn peripheral_start_slot() -> &'static std::sync::Mutex<Option<tokio::task::JoinHandle<()>>> {
+    static START: std::sync::OnceLock<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> =
+        std::sync::OnceLock::new();
+    START.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+const PERIPHERAL_START_JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn interface_online_flag() -> Arc<AtomicBool> {
-    BLE_PEER_ONLINE
-        .get_or_init(|| Arc::new(AtomicBool::new(false)))
-        .clone()
+    session_slot()
+        .lock_unpoisoned()
+        .as_ref()
+        .map(|session| session.online.clone())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
 }
 
 static BLE_PEER_GENERATION: std::sync::OnceLock<AtomicU64> = std::sync::OnceLock::new();
@@ -602,10 +717,41 @@ fn child_tasks() -> &'static BlePeerChildTasks {
     BLE_PEER_CHILD_TASKS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
-fn begin_ble_peer_session() -> u64 {
+fn already_running() -> InterfaceError {
+    InterfaceError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Bluetooth Peer is already running in this process",
+    ))
+}
+
+/// Take an empty slot, whatever owns a full one: interface ids are per
+/// runtime, so no id can safely re-enter.
+fn claim_session(
+    slot: &std::sync::Mutex<Option<Session>>,
+) -> Result<Arc<AtomicBool>, InterfaceError> {
+    let mut slot = slot.lock_unpoisoned();
+    if slot.is_some() {
+        return Err(already_running());
+    }
+    let online = Arc::new(AtomicBool::new(false));
+    *slot = Some(Session {
+        online: online.clone(),
+    });
+    Ok(online)
+}
+
+fn session_owned_by(slot: &std::sync::Mutex<Option<Session>>, online: &Arc<AtomicBool>) -> bool {
+    slot.lock_unpoisoned()
+        .as_ref()
+        .is_some_and(|session| Arc::ptr_eq(&session.online, online))
+}
+
+/// Claim the process's one session, or refuse whatever owns it now.
+fn begin_ble_peer_session() -> Result<(u64, Arc<AtomicBool>), InterfaceError> {
+    let online = claim_session(session_slot())?;
     let generation = generation_counter().fetch_add(1, Ordering::SeqCst) + 1;
     running_flag().store(true, Ordering::SeqCst);
-    generation
+    Ok((generation, online))
 }
 
 fn invalidate_ble_peer_session() -> u64 {
@@ -636,6 +782,30 @@ fn abort_ble_peer_child_tasks() {
             task.abort();
         }
     }
+}
+
+/// The inbound channel carries frames from both roles (on Apple and Android
+/// the client role pushes into it too), so it lives for the whole session.
+fn reset_session_inbound_channel() {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    apple_peripheral::reset_inbound_channel();
+    #[cfg(target_os = "android")]
+    android_peripheral::reset_inbound_channel();
+    #[cfg(target_os = "linux")]
+    linux_peripheral::reset_inbound_channel();
+    #[cfg(target_os = "windows")]
+    windows_peripheral::reset_inbound_channel();
+}
+
+fn clear_session_inbound_channel() {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    apple_peripheral::clear_inbound_channel();
+    #[cfg(target_os = "android")]
+    android_peripheral::clear_inbound_channel();
+    #[cfg(target_os = "linux")]
+    linux_peripheral::clear_inbound_channel();
+    #[cfg(target_os = "windows")]
+    windows_peripheral::clear_inbound_channel();
 }
 
 async fn stop_central_connections() {
@@ -693,11 +863,41 @@ pub async fn disconnect_mesh_peer(address: &str) {
     let _ = address;
 }
 
-/// Caller must still `DeregisterInterface` on the transport actor to drop
-/// paths + remove the interface entry.
+/// Stop whatever Bluetooth Peer session is running, if any. Caller must still
+/// `DeregisterInterface` on the transport actor to drop paths and remove the
+/// interface entry.
 pub async fn stop_ble_peer_interface() {
+    let _lifecycle = lifecycle_lock().lock().await;
+    stop_session_locked().await;
+}
+
+/// Stop the session only if `online` is its interface handle's flag, so the
+/// teardown of a stale handle can't stop a newer session.
+pub async fn stop_ble_peer_session(online: &Arc<AtomicBool>) {
+    let _lifecycle = lifecycle_lock().lock().await;
+    if session_owned_by(session_slot(), online) {
+        stop_session_locked().await;
+    } else {
+        tracing::debug!("stop_ble_peer_session: handle no longer owns the session");
+    }
+}
+
+async fn stop_session_locked() {
     tracing::info!("stop_ble_peer_interface: signalling shutdown + stopping peripheral");
     let generation = invalidate_ble_peer_session();
+
+    // Let an in-flight peripheral start finish (bounded) so it can't publish
+    // a GATT server or advertiser after the teardown below.
+    let start = peripheral_start_slot().lock_unpoisoned().take();
+    if let Some(mut start) = start
+        && tokio::time::timeout(PERIPHERAL_START_JOIN_TIMEOUT, &mut start)
+            .await
+            .is_err()
+    {
+        tracing::warn!("BLE peer: peripheral start still running at stop; aborting it");
+        start.abort();
+    }
+
     stop_central_connections().await;
     abort_ble_peer_child_tasks();
 
@@ -716,8 +916,10 @@ pub async fn stop_ble_peer_interface() {
     } else {
         tracing::info!("stop_ble_peer_interface: peripheral stopped");
     }
+    clear_session_inbound_channel();
     dispatch_status_changed(PeerState::Off, 0);
     clear_event_dispatcher();
+    *session_slot().lock_unpoisoned() = None;
     tracing::info!(generation, "stop_ble_peer_interface: done");
 }
 
@@ -750,7 +952,25 @@ struct FragmentHeader {
     total: u16,
 }
 
-type FragmentReassembly = HashMap<u16, (Vec<Option<Vec<u8>>>, Instant)>;
+/// Most bytes one packet may reassemble to: twice the interface MTU, which
+/// leaves room for IFAC and framing slack.
+const REASSEMBLY_BYTE_CAP: usize = 2 * 500;
+/// Open packets kept for peers writing to our GATT server. Those writers are
+/// unauthenticated and unbounded in number; the client side is bounded by the
+/// connection cap and is never evicted for them.
+const SERVER_STREAM_CAP: usize = 16;
+
+/// One stream's packet in progress. A sender never interleaves packets on a
+/// stream, so there is at most one, and its fragments arrive in order.
+#[derive(Debug)]
+struct PartialSet {
+    total: u16,
+    next_seq: u16,
+    data: Vec<u8>,
+    started: Instant,
+}
+
+type FragmentReassembly = Option<PartialSet>;
 
 fn raw_packet_needs_fragment_envelope(data: &[u8]) -> bool {
     matches!(
@@ -799,8 +1019,10 @@ fn parse_fragment_header(data: &[u8]) -> Option<FragmentHeader> {
     valid.then_some(FragmentHeader { kind, seq, total })
 }
 
-pub fn fragment_packet(data: &[u8], mtu: usize) -> Vec<Vec<u8>> {
-    let payload_mtu = mtu.saturating_sub(FRAGMENT_HEADER_LEN);
+/// Split a packet into frames of at most `frame_limit` bytes: the link's
+/// write or notification payload size (ATT MTU − 3).
+pub fn fragment_packet(data: &[u8], frame_limit: usize) -> Vec<Vec<u8>> {
+    let payload_mtu = frame_limit.saturating_sub(FRAGMENT_HEADER_LEN);
     if payload_mtu == 0 {
         return vec![data.to_vec()];
     }
@@ -810,7 +1032,7 @@ pub fn fragment_packet(data: &[u8], mtu: usize) -> Vec<Vec<u8>> {
     // is 0x02, so they must be enveloped even when they fit in a single ATT
     // write. Use a two-frame START/END sequence instead of a LONE frame so
     // peers with the older reassembler can still decode the packet.
-    if data.len() <= mtu.saturating_sub(3) && !raw_packet_needs_fragment_envelope(data) {
+    if data.len() <= frame_limit && !raw_packet_needs_fragment_envelope(data) {
         return vec![data.to_vec()];
     }
 
@@ -871,66 +1093,100 @@ pub fn reassemble_fragments(fragments: &[Vec<u8>]) -> Option<Vec<u8>> {
     Some(result)
 }
 
+/// Feed one frame of a stream; returns a complete packet when there is one.
 fn consume_ble_frame(data: Vec<u8>, reassembly: &mut FragmentReassembly) -> Option<Vec<u8>> {
+    expire_partial(reassembly);
     let Some(header) = parse_fragment_header(&data) else {
+        // An unframed packet means the sender finished or abandoned any
+        // packet in progress.
+        *reassembly = None;
         return Some(data);
     };
-
-    if header.kind != FragmentType::Start && !reassembly.contains_key(&header.total) {
-        // CONTINUE/END cannot begin a real fragment set on an ordered BLE
-        // characteristic. Treat it as a legacy raw Reticulum packet instead;
-        // this lets updated receivers accept old raw Header1 LinkRequest
-        // packets that begin with 0x02 when no matching START was observed.
-        return Some(data);
-    }
+    let payload = &data[FRAGMENT_HEADER_LEN..];
 
     if header.kind == FragmentType::Start {
-        reassembly.insert(
-            header.total,
-            (vec![None; header.total as usize], Instant::now()),
-        );
-    }
-
-    let entry = reassembly
-        .entry(header.total)
-        .or_insert_with(|| (vec![None; header.total as usize], Instant::now()));
-    if entry.0.len() != header.total as usize {
-        entry.0 = vec![None; header.total as usize];
-        entry.1 = Instant::now();
-    }
-    entry.0[header.seq as usize] = Some(data[FRAGMENT_HEADER_LEN..].to_vec());
-
-    if header.kind != FragmentType::End {
+        // Always a new packet: a lost tail must not take this one with it.
+        *reassembly = (payload.len() <= REASSEMBLY_BYTE_CAP).then(|| PartialSet {
+            total: header.total,
+            next_seq: 1,
+            data: payload.to_vec(),
+            started: Instant::now(),
+        });
         return None;
     }
 
-    if entry.0.iter().any(|part| part.is_none()) {
+    let in_order = reassembly
+        .as_ref()
+        .is_some_and(|set| set.total == header.total && set.next_seq == header.seq);
+    if !in_order {
+        // CONTINUE/END can't begin a packet on an ordered characteristic, so
+        // this is a legacy raw packet (an old raw LinkRequest starts 0x02).
+        *reassembly = None;
+        return Some(data);
+    }
+    let set = reassembly.as_mut()?;
+    if set.data.len() + payload.len() > REASSEMBLY_BYTE_CAP {
+        *reassembly = None;
         return None;
     }
-    let (parts, _) = reassembly.remove(&header.total)?;
-    let mut result = Vec::new();
-    for part in parts {
-        result.extend_from_slice(&part?);
+    set.data.extend_from_slice(payload);
+    set.next_seq += 1;
+    if header.kind == FragmentType::End {
+        return reassembly.take().map(|set| set.data);
     }
-    Some(result)
+    None
 }
 
-type PeerReassembly = HashMap<(String, bool), FragmentReassembly>;
-
-fn consume_peer_ble_frame(
-    peer: &str,
-    central: bool,
-    data: Vec<u8>,
-    streams: &mut PeerReassembly,
-) -> Option<Vec<u8>> {
-    consume_ble_frame(
-        data,
-        streams.entry((peer.to_string(), central)).or_default(),
-    )
+fn expire_partial(reassembly: &mut FragmentReassembly) {
+    if reassembly
+        .as_ref()
+        .is_some_and(|set| set.started.elapsed() >= FRAGMENT_TIMEOUT)
+    {
+        *reassembly = None;
+    }
 }
 
-fn prune_reassembly(reassembly: &mut FragmentReassembly) {
-    reassembly.retain(|_, (_, started)| started.elapsed() < FRAGMENT_TIMEOUT);
+/// Open packets for every (peer, role) stream of one inbound channel. The
+/// bool is `true` for frames from peers we connected to (client role).
+#[derive(Default)]
+struct PeerReassembly {
+    streams: HashMap<(String, bool), PartialSet>,
+}
+
+impl PeerReassembly {
+    fn consume(&mut self, peer: &str, central: bool, data: Vec<u8>) -> Option<Vec<u8>> {
+        let key = (peer.to_string(), central);
+        let mut partial = self.streams.remove(&key);
+        let complete = consume_ble_frame(data, &mut partial);
+        if let Some(set) = partial {
+            if !central {
+                self.make_room_for_server_stream();
+            }
+            self.streams.insert(key, set);
+        }
+        complete
+    }
+
+    fn make_room_for_server_stream(&mut self) {
+        let server = self.streams.keys().filter(|(_, central)| !central).count();
+        if server < SERVER_STREAM_CAP {
+            return;
+        }
+        if let Some(oldest) = self
+            .streams
+            .iter()
+            .filter(|((_, central), _)| !central)
+            .min_by_key(|(_, set)| set.started)
+            .map(|(key, _)| key.clone())
+        {
+            self.streams.remove(&oldest);
+        }
+    }
+
+    fn prune(&mut self) {
+        self.streams
+            .retain(|_, set| set.started.elapsed() < FRAGMENT_TIMEOUT);
+    }
 }
 
 /// 60s positive-ID cache for the btleplug scan path. WinRT's advertisement
@@ -1000,17 +1256,9 @@ pub async fn scan_mesh_peers(timeout_secs: u64) -> Result<Vec<BlePeer>, String> 
             );
         }
 
-        use btleplug::api::Manager as _;
-        use btleplug::platform::Manager;
-
-        let manager = Manager::new()
+        let adapter = crate::ble_rnode::get_adapter()
             .await
-            .map_err(|e| format!("BLE manager init failed: {e}"))?;
-        let adapters = manager
-            .adapters()
-            .await
-            .map_err(|e| format!("No BLE adapters: {e}"))?;
-        let adapter = adapters.into_iter().next().ok_or("No BLE adapter found")?;
+            .map_err(|e| e.to_string())?;
         return scan_mesh_peers_shared(&adapter, timeout_secs).await;
     }
 
@@ -1445,7 +1693,7 @@ mod apple_peripheral {
         INBOUND_RX.get_or_init(|| std::sync::Mutex::new(None))
     }
 
-    fn reset_inbound_channel() {
+    pub(super) fn reset_inbound_channel() {
         let (tx, rx) = tokio::sync::mpsc::channel::<InboundFrame>(INBOUND_CAPACITY);
         {
             let mut slot = inbound_tx_slot().lock_unpoisoned();
@@ -1457,7 +1705,7 @@ mod apple_peripheral {
         }
     }
 
-    fn clear_inbound_channel() {
+    pub(super) fn clear_inbound_channel() {
         {
             let mut slot = inbound_tx_slot().lock_unpoisoned();
             *slot = None;
@@ -2441,7 +2689,6 @@ mod apple_peripheral {
             let mut g = last_identity_hash().lock_unpoisoned();
             *g = Some(id_hash.clone());
         }
-        reset_inbound_channel();
 
         // Stash pending + signal sender BEFORE creating the manager —
         // `peripheralManagerDidUpdateState:` fires on the main queue and
@@ -2629,7 +2876,6 @@ mod apple_peripheral {
             pending.schedule.clear();
         }
         apply_event(crate::ble_peer_lifecycle::LifecycleEvent::StopRequested);
-        clear_inbound_channel();
 
         {
             let mut g = pending_advertise().lock_unpoisoned();
@@ -2922,7 +3168,7 @@ mod android_peripheral {
         INBOUND_RX.get_or_init(|| std::sync::Mutex::new(None))
     }
 
-    fn reset_inbound_channel() {
+    pub(super) fn reset_inbound_channel() {
         let (tx, rx) = tokio::sync::mpsc::channel::<InboundFrame>(INBOUND_CAPACITY);
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = Some(tx);
@@ -2932,7 +3178,7 @@ mod android_peripheral {
         }
     }
 
-    fn clear_inbound_channel() {
+    pub(super) fn clear_inbound_channel() {
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = None;
         }
@@ -3148,9 +3394,6 @@ mod android_peripheral {
     }
 
     pub async fn start_advertising(identity_hash: &[u8]) -> Result<(), String> {
-        // Set up inbound channel for GATT server write callbacks (see INBOUND_TX docs)
-        reset_inbound_channel();
-
         let id_hash = identity_hash.to_vec();
         tokio::task::spawn_blocking(move || {
             with_env(|env| {
@@ -3262,7 +3505,6 @@ mod android_peripheral {
     }
 
     pub async fn stop_advertising() -> Result<(), String> {
-        clear_inbound_channel();
         peer_client_disconnect_all();
         tokio::task::spawn_blocking(|| {
             // Close GATT server
@@ -3851,7 +4093,7 @@ mod linux_peripheral {
         INBOUND_RX.get_or_init(|| std::sync::Mutex::new(None))
     }
 
-    fn reset_inbound_channel() {
+    pub(super) fn reset_inbound_channel() {
         let (tx, rx) = mpsc::channel::<InboundFrame>(256);
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = Some(tx);
@@ -3861,7 +4103,7 @@ mod linux_peripheral {
         }
     }
 
-    fn clear_inbound_channel() {
+    pub(super) fn clear_inbound_channel() {
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = None;
         }
@@ -3968,10 +4210,8 @@ mod linux_peripheral {
     /// Start GATT server + LE advertising. Must be called from a tokio
     /// runtime context (bluer needs the current dispatcher).
     pub async fn start_advertising(_identity_hash: &[u8]) -> Result<(), String> {
-        // Ensure inbound channel exists before any write callback fires.
         // identity_hash is unused: the static ID characteristic was removed as
         // a tracking vector; identity is exchanged via signed announces.
-        reset_inbound_channel();
 
         let session = bluer::Session::new()
             .await
@@ -4130,7 +4370,6 @@ mod linux_peripheral {
     }
 
     pub async fn stop_advertising() -> Result<(), String> {
-        clear_inbound_channel();
         let dropped_handles = {
             if let Ok(mut slot) = handles_slot().lock() {
                 // Dropping the handles unregisters the GATT app + advertising.
@@ -4221,7 +4460,7 @@ mod windows_peripheral {
         INBOUND_RX.get_or_init(|| Mutex::new(None))
     }
 
-    fn reset_inbound_channel() {
+    pub(super) fn reset_inbound_channel() {
         let (tx, rx) = mpsc::channel::<InboundFrame>(256);
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = Some(tx);
@@ -4231,7 +4470,7 @@ mod windows_peripheral {
         }
     }
 
-    fn clear_inbound_channel() {
+    pub(super) fn clear_inbound_channel() {
         if let Ok(mut slot) = inbound_tx_slot().lock() {
             *slot = None;
         }
@@ -4429,8 +4668,6 @@ mod windows_peripheral {
     }
 
     pub async fn start_advertising(_identity_hash: &[u8]) -> Result<(), String> {
-        reset_inbound_channel();
-
         // WinRT GATT setup uses `.get()` internally (see
         // build_and_start_service) because windows 0.58 `IAsyncOperation`
         // doesn't play well with `.await`. Hop to spawn_blocking so the
@@ -4479,7 +4716,6 @@ mod windows_peripheral {
     }
 
     pub async fn stop_advertising() -> Result<(), String> {
-        clear_inbound_channel();
         let inner = {
             if let Ok(mut slot) = inner_slot().lock() {
                 slot.take()
@@ -5050,7 +5286,7 @@ async fn peer_read_loop(conn: MeshPeerConnection, ctx: PeerReadLoopCtx) {
     let mut notification_stream = conn.notifications;
 
     // Fragment reassembly buffer: maps total_count to per-sequence payload slots.
-    let mut reassembly: FragmentReassembly = HashMap::new();
+    let mut reassembly: FragmentReassembly = None;
     let mut missed_keepalives: u32 = 0;
 
     loop {
@@ -5153,8 +5389,7 @@ async fn peer_read_loop(conn: MeshPeerConnection, ctx: PeerReadLoopCtx) {
                     }
                 }
 
-                // Clean up timed-out reassembly buffers
-                prune_reassembly(&mut reassembly);
+                expire_partial(&mut reassembly);
             }
             Some(_) => {} // Notification from other characteristic — ignore
             None => {
@@ -5193,6 +5428,7 @@ async fn peer_read_loop(conn: MeshPeerConnection, ctx: PeerReadLoopCtx) {
     feature = "ble",
     not(any(target_os = "android", target_os = "ios", target_os = "macos"))
 ))]
+#[allow(clippy::too_many_arguments)]
 async fn peer_write_loop(
     peripheral: btleplug::platform::Peripheral,
     rx_char: btleplug::api::Characteristic,
@@ -5201,6 +5437,7 @@ async fn peer_write_loop(
     peer_online: Arc<AtomicBool>,
     peer_address: String,
     anti_loop: AntiLoopMap,
+    generation: u64,
 ) {
     // Coarse announce-relay counter: every 5 successful writes we log enough
     // detail to diagnose drop patterns without enabling verbose logging.
@@ -5218,16 +5455,14 @@ async fn peer_write_loop(
                 None => break,
             },
             _ = tokio::time::sleep(SHUTDOWN_POLL) => {
-                if !peer_online.load(Ordering::SeqCst)
-                    || !running_flag().load(Ordering::SeqCst)
-                {
+                if !peer_online.load(Ordering::SeqCst) || !generation_is_current(generation) {
                     peer_online.store(false, Ordering::SeqCst);
                     break;
                 }
                 continue;
             }
         };
-        if !peer_online.load(Ordering::SeqCst) || !running_flag().load(Ordering::SeqCst) {
+        if !peer_online.load(Ordering::SeqCst) || !generation_is_current(generation) {
             peer_online.store(false, Ordering::SeqCst);
             break;
         }
@@ -5292,20 +5527,34 @@ pub async fn spawn_ble_peer_interface(
     is_foreground: Arc<AtomicBool>,
     foreground_wake: Arc<tokio::sync::Notify>,
     seed_addresses: Vec<String>,
+    event_tx: Option<mpsc::Sender<BlePeerEvent>>,
 ) -> Result<InterfaceHandle, InterfaceError> {
     let transport_tx = InterfaceTransportSender::new(id, transport_tx);
     let owner = transport_tx.owner();
     let name = config.name.clone();
 
-    // Reset the process-wide running flag and advance the session generation
-    // so callbacks/tasks from a previous enable cannot outlive this interface.
-    let generation = begin_ble_peer_session();
-    dispatch_status_changed(PeerState::Starting, 0);
-
-    // Start peripheral (GATT server + advertising)
-    if let Err(e) = start_peripheral(&config.identity_hash).await {
-        tracing::warn!(name = %name, error = %e, "BLE Peripheral start failed, running Central-only");
+    // Waits for an in-flight stop. Nothing below awaits until the session is
+    // fully claimed, so a dropped spawn can't leave it half-made.
+    let _lifecycle = lifecycle_lock().lock().await;
+    let (generation, online) = begin_ble_peer_session()?;
+    // After the claim, so a refused spawn can't replace the live dispatcher;
+    // before the first status, so start-up events reach it. `None` keeps
+    // whatever dispatcher is installed.
+    if let Some(tx) = event_tx {
+        install_event_dispatcher(tx);
     }
+    reset_health();
+    reset_session_inbound_channel();
+
+    // Peripheral start-up (GATT server + advertising) can block on the
+    // platform, so it runs beside the session; stop joins it.
+    let identity_hash = config.identity_hash.clone();
+    let peripheral_name = name.clone();
+    *peripheral_start_slot().lock_unpoisoned() = Some(tokio::spawn(async move {
+        if let Err(e) = start_peripheral(&identity_hash).await {
+            tracing::warn!(name = %peripheral_name, error = %e, "BLE Peripheral start failed, running Central-only");
+        }
+    }));
 
     // Anti-loop / source filter: records which peer just delivered each
     // payload so the fan-out skips echoing it back. Shared across the
@@ -5369,7 +5618,7 @@ pub async fn spawn_ble_peer_interface(
                     // (BluetoothDevice MAC on Android; CBCentral.identifier UUID
                     // string on Apple). Two peers writing fragments concurrently
                     // can no longer corrupt each other's reassembly buffers.
-                    let mut reassembly: PeerReassembly = HashMap::new();
+                    let mut reassembly = PeerReassembly::default();
                     while let Some((peer, central, data)) = rx.recv().await {
                         if !generation_is_current(generation) {
                             break;
@@ -5385,8 +5634,7 @@ pub async fn spawn_ble_peer_interface(
                         if data.is_empty() || (data.len() == 1 && data[0] == 0x00) {
                             continue; // Empty or keepalive
                         }
-                        let complete =
-                            consume_peer_ble_frame(&peer, central, data, &mut reassembly);
+                        let complete = reassembly.consume(&peer, central, data);
 
                         if let Some(raw) = complete {
                             rxb.fetch_add(raw.len() as u64, Ordering::Relaxed);
@@ -5439,11 +5687,7 @@ pub async fn spawn_ble_peer_interface(
                             }
                         }
 
-                        // Drop expired reassembly buffers (per peer, then per fragment-set).
-                        for buf in reassembly.values_mut() {
-                            prune_reassembly(buf);
-                        }
-                        reassembly.retain(|_, m| !m.is_empty());
+                        reassembly.prune();
                     }
                 }),
             );
@@ -5691,6 +5935,9 @@ pub async fn spawn_ble_peer_interface(
             let adapter = {
                 let mut warned = false;
                 loop {
+                    if !generation_is_current(generation) {
+                        return;
+                    }
                     match crate::ble_rnode::get_adapter().await {
                         Ok(a) => break a,
                         Err(e) => {
@@ -5725,10 +5972,7 @@ pub async fn spawn_ble_peer_interface(
                     alive
                 });
                 if connected_addrs.len() != previous_peer_count {
-                    dispatch_status_changed(
-                        peer_state_for_count(connected_addrs.len()),
-                        connected_addrs.len(),
-                    );
+                    report_peers(connected_addrs.len());
                 }
 
                 // Drop "recently disconnected" entries that have aged out.
@@ -5880,6 +6124,7 @@ pub async fn spawn_ble_peer_interface(
                                                 online_w,
                                                 addr_w,
                                                 anti_loop_w,
+                                                generation,
                                             )
                                             .await;
                                         }),
@@ -5919,10 +6164,7 @@ pub async fn spawn_ble_peer_interface(
                                         identity_hash: String::new(),
                                         protocol: proto_evt,
                                     });
-                                    dispatch_status_changed(
-                                        peer_state_for_count(connected_addrs.len()),
-                                        connected_addrs.len(),
-                                    );
+                                    report_peers(connected_addrs.len());
                                     // Kick-announce: now that we're subscribed
                                     // to the peer's TX, ask the embedding UI to
                                     // fire an immediate Reticulum announce so
@@ -6029,10 +6271,7 @@ pub async fn spawn_ble_peer_interface(
                     alive
                 });
                 if connected_addrs.len() != previous_peer_count {
-                    dispatch_status_changed(
-                        peer_state_for_count(connected_addrs.len()),
-                        connected_addrs.len(),
-                    );
+                    report_peers(connected_addrs.len());
                 }
 
                 prune_recently_disconnected(&recently_disc);
@@ -6234,10 +6473,7 @@ pub async fn spawn_ble_peer_interface(
                                         identity_hash: String::new(),
                                         protocol: peer.protocol,
                                     });
-                                    dispatch_status_changed(
-                                        peer_state_for_count(connected_addrs.len()),
-                                        connected_addrs.len(),
-                                    );
+                                    report_peers(connected_addrs.len());
                                     dispatch_event(BlePeerEvent::SubscribeReady {
                                         address: peer.ble_address.clone(),
                                     });
@@ -6360,10 +6596,7 @@ pub async fn spawn_ble_peer_interface(
                     .await;
                 }
                 if connected_addrs.len() != previous_peer_count {
-                    dispatch_status_changed(
-                        peer_state_for_count(connected_addrs.len()),
-                        connected_addrs.len(),
-                    );
+                    report_peers(connected_addrs.len());
                 }
 
                 // Native scan via BluetoothLeScanner with a service-UUID
@@ -6581,10 +6814,7 @@ pub async fn spawn_ble_peer_interface(
                                 identity_hash: String::new(),
                                 protocol: *protocol,
                             });
-                            dispatch_status_changed(
-                                peer_state_for_count(connected_addrs.len()),
-                                connected_addrs.len(),
-                            );
+                            report_peers(connected_addrs.len());
                             // Kick-announce — see iOS Central path.
                             dispatch_event(BlePeerEvent::SubscribeReady {
                                 address: addr.clone(),
@@ -6640,7 +6870,7 @@ pub async fn spawn_ble_peer_interface(
         },
         bitrate: 250_000, // BLE 1M PHY effective throughput
         mtu: 500,
-        online: interface_online_flag(),
+        online,
         txb: Some(shared_txb),
         rxb: Some(shared_rxb),
         inspection: None,
@@ -6766,16 +6996,14 @@ mod tests {
     fn simultaneous_roles_keep_fragment_streams_separate() {
         let left = vec![0x55; 483];
         let right = vec![0x66; 483];
-        let mut streams = PeerReassembly::new();
+        let mut streams = PeerReassembly::default();
         let mut completed = Vec::new();
         for (a, b) in fragment_packet(&left, 182)
             .into_iter()
             .zip(fragment_packet(&right, 182))
         {
             for (role, frame) in [(false, a), (true, b)] {
-                if let Some(packet) =
-                    consume_peer_ble_frame("same-address", role, frame, &mut streams)
-                {
+                if let Some(packet) = streams.consume("same-address", role, frame) {
                     completed.push(packet);
                 }
             }
@@ -6800,7 +7028,7 @@ mod tests {
             delivered.push(f.to_vec());
             true
         }) {}
-        let mut reassembly = FragmentReassembly::new();
+        let mut reassembly: FragmentReassembly = None;
         let packets: Vec<_> = delivered
             .into_iter()
             .filter_map(|f| consume_ble_frame(f, &mut reassembly))
@@ -6940,23 +7168,127 @@ mod tests {
 
     #[test]
     fn test_fragmentation_exact_mtu() {
-        // Data that exactly fills one LONE frame (no header needed)
+        // A packet that exactly fills one frame goes unframed.
         let data = vec![0xAA; 50];
-        let frags = fragment_packet(&data, 53); // 53 - 3 = 50 LONE threshold
+        let frags = fragment_packet(&data, 50);
         assert_eq!(frags.len(), 1);
-        assert_eq!(frags[0], data); // No header prefix
+        assert_eq!(frags[0], data);
     }
 
     #[test]
     fn test_fragmentation_one_byte_over() {
-        // Data one byte over the LONE threshold triggers multi-fragment
-        let mtu: usize = 50;
-        let lone_max = mtu.saturating_sub(3);
-        let data = vec![0xBB; lone_max + 1];
-        let frags = fragment_packet(&data, mtu);
+        let limit: usize = 50;
+        let data = vec![0xBB; limit + 1];
+        let frags = fragment_packet(&data, limit);
         assert!(frags.len() > 1);
         let reassembled = reassemble_fragments(&frags).unwrap();
         assert_eq!(reassembled, data);
+    }
+
+    #[test]
+    fn no_frame_exceeds_its_limit() {
+        for limit in 20..=514 {
+            for len in (0..=600).step_by(7).chain([limit - 1, limit, limit + 1]) {
+                let data = vec![0x04; len];
+                for frame in fragment_packet(&data, limit) {
+                    assert!(frame.len() <= limit, "limit {limit}, len {len}");
+                }
+            }
+        }
+    }
+
+    fn frames_of(len: usize, limit: usize, fill: u8) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let data = vec![fill; len];
+        let frames = fragment_packet(&data, limit);
+        (data, frames)
+    }
+
+    #[test]
+    fn a_new_start_survives_an_abandoned_packet() {
+        let (_, first) = frames_of(300, 100, 0x01);
+        let (second, frames) = frames_of(300, 100, 0x05);
+        let mut stream: FragmentReassembly = None;
+        // First packet loses its tail.
+        assert_eq!(consume_ble_frame(first[0].clone(), &mut stream), None);
+        assert_eq!(consume_ble_frame(first[1].clone(), &mut stream), None);
+        let mut out = None;
+        for frame in frames {
+            out = consume_ble_frame(frame, &mut stream).or(out);
+        }
+        assert_eq!(out, Some(second));
+        assert!(stream.is_none());
+    }
+
+    #[test]
+    fn fragments_from_another_packet_never_splice() {
+        // An open 4-fragment packet, then the tail of a 2-fragment one whose
+        // START was lost: same seq, different total.
+        let (_, four) = frames_of(380, 100, 0x01);
+        let (_, two) = frames_of(150, 100, 0x05);
+        assert_eq!(four.len(), 4);
+        assert_eq!(two.len(), 2);
+        let mut stream: FragmentReassembly = None;
+        assert_eq!(consume_ble_frame(four[0].clone(), &mut stream), None);
+        // Mismatched: dropped set, frame passes up whole (legacy raw path).
+        assert_eq!(
+            consume_ble_frame(two[1].clone(), &mut stream),
+            Some(two[1].clone())
+        );
+        assert!(stream.is_none());
+        // Out of order within the right total also abandons the packet.
+        assert_eq!(consume_ble_frame(four[0].clone(), &mut stream), None);
+        assert_eq!(
+            consume_ble_frame(four[2].clone(), &mut stream),
+            Some(four[2].clone())
+        );
+        assert!(stream.is_none());
+    }
+
+    #[test]
+    fn an_unframed_packet_ends_a_packet_in_progress() {
+        let (_, frames) = frames_of(300, 100, 0x01);
+        let mut stream: FragmentReassembly = None;
+        assert_eq!(consume_ble_frame(frames[0].clone(), &mut stream), None);
+        let raw = vec![0x00, 7, 7, 7, 7, 7];
+        assert_eq!(consume_ble_frame(raw.clone(), &mut stream), Some(raw));
+        assert!(stream.is_none());
+    }
+
+    #[test]
+    fn reassembly_is_capped_in_bytes() {
+        let (fits, frames) = frames_of(REASSEMBLY_BYTE_CAP, 182, 0x07);
+        let mut stream: FragmentReassembly = None;
+        let out = frames
+            .into_iter()
+            .filter_map(|frame| consume_ble_frame(frame, &mut stream))
+            .last();
+        assert_eq!(out, Some(fits));
+
+        let (_, frames) = frames_of(REASSEMBLY_BYTE_CAP + 1, 182, 0x07);
+        let mut stream: FragmentReassembly = None;
+        assert!(
+            frames
+                .into_iter()
+                .all(|frame| consume_ble_frame(frame, &mut stream).is_none())
+        );
+        assert!(stream.is_none());
+    }
+
+    #[test]
+    fn server_side_writers_cannot_evict_client_streams() {
+        let (_, frames) = frames_of(300, 100, 0x01);
+        let mut streams = PeerReassembly::default();
+        assert_eq!(streams.consume("client", true, frames[0].clone()), None);
+        for writer in 0..(SERVER_STREAM_CAP * 3) {
+            streams.consume(&format!("writer-{writer}"), false, frames[0].clone());
+        }
+        let server = streams
+            .streams
+            .keys()
+            .filter(|(_, central)| !central)
+            .count();
+        assert_eq!(server, SERVER_STREAM_CAP);
+        assert!(streams.streams.contains_key(&("client".to_string(), true)));
     }
 
     #[test]
@@ -7041,10 +7373,10 @@ mod tests {
 
         // consume_ble_frame therefore forwards it as a raw passthrough frame
         // (no allocation) rather than opening a reassembly entry.
-        let mut reassembly: FragmentReassembly = HashMap::new();
+        let mut reassembly: FragmentReassembly = None;
         let out = consume_ble_frame(start.clone(), &mut reassembly);
         assert_eq!(out, Some(start));
-        assert!(reassembly.is_empty());
+        assert!(reassembly.is_none());
     }
 
     #[test]
@@ -7072,9 +7404,9 @@ mod tests {
     #[test]
     fn test_consume_ble_frame_preserves_legacy_raw_data_zero() {
         let raw = vec![0x00, 0x00, 0x00, 0x00, 0x01, 0xAA, 0xBB];
-        let mut reassembly = FragmentReassembly::new();
+        let mut reassembly: FragmentReassembly = None;
         assert_eq!(consume_ble_frame(raw.clone(), &mut reassembly), Some(raw));
-        assert!(reassembly.is_empty());
+        assert!(reassembly.is_none());
     }
 
     #[test]
@@ -7096,9 +7428,9 @@ mod tests {
         raw.extend_from_slice(&[0x55; 64]);
         assert_eq!(raw[0], FragmentType::Continue as u8);
 
-        let mut reassembly = FragmentReassembly::new();
+        let mut reassembly: FragmentReassembly = None;
         assert_eq!(consume_ble_frame(raw.clone(), &mut reassembly), Some(raw));
-        assert!(reassembly.is_empty());
+        assert!(reassembly.is_none());
     }
 
     #[test]
@@ -7123,13 +7455,13 @@ mod tests {
         };
 
         let frags = fragment_packet(&raw, 500);
-        let mut reassembly = FragmentReassembly::new();
+        let mut reassembly: FragmentReassembly = None;
         assert_eq!(consume_ble_frame(frags[0].clone(), &mut reassembly), None);
         assert_eq!(
             consume_ble_frame(frags[1].clone(), &mut reassembly),
             Some(raw)
         );
-        assert!(reassembly.is_empty());
+        assert!(reassembly.is_none());
     }
 
     // ── Service UUIDs ──
@@ -7368,9 +7700,50 @@ mod tests {
 
     #[test]
     fn peer_status_state_reflects_peer_count() {
-        assert_eq!(peer_state_for_count(0), PeerState::Starting);
-        assert_eq!(peer_state_for_count(1), PeerState::On);
-        assert_eq!(peer_state_for_count(7), PeerState::On);
+        let mut health = RadioHealth::starting();
+        assert_eq!(peer_state(&health), PeerState::Starting);
+        health.peers = 1;
+        assert_eq!(peer_state(&health), PeerState::On);
+        health.peers = 7;
+        assert_eq!(peer_state(&health), PeerState::On);
+    }
+
+    #[test]
+    fn one_session_per_process_and_only_its_handle_stops_it() {
+        let slot = std::sync::Mutex::new(None);
+        let first = claim_session(&slot).unwrap();
+        let refused = claim_session(&slot).unwrap_err();
+        assert!(
+            matches!(refused, InterfaceError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(session_owned_by(&slot, &first));
+        // A stale handle's flag never owns the live session.
+        assert!(!session_owned_by(&slot, &Arc::new(AtomicBool::new(true))));
+        *slot.lock().unwrap() = None;
+        assert!(!session_owned_by(&slot, &first));
+        let second = claim_session(&slot).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(session_owned_by(&slot, &second) && !session_owned_by(&slot, &first));
+    }
+
+    #[test]
+    fn a_radio_state_outranks_the_peer_count() {
+        let mut health = RadioHealth::starting();
+        health.peers = 3;
+        health.peripheral = Some(RoleRadio::Off);
+        assert_eq!(peer_state(&health), PeerState::BluetoothOff);
+        health.peripheral = Some(RoleRadio::PermissionNeeded);
+        assert_eq!(peer_state(&health), PeerState::PermissionNeeded);
+        // One role unavailable with the other working is not "unavailable".
+        health.peripheral = Some(RoleRadio::Unavailable);
+        assert_eq!(peer_state(&health), PeerState::On);
+        health.central = Some(RoleRadio::Unavailable);
+        assert_eq!(peer_state(&health), PeerState::Unavailable);
+        // A role that isn't running doesn't vote.
+        health.central = None;
+        assert_eq!(peer_state(&health), PeerState::Unavailable);
+        health.peripheral = None;
+        assert_eq!(peer_state(&health), PeerState::On);
     }
 
     #[test]

@@ -6272,7 +6272,7 @@ async fn prepare_interface_with_role_and_overrides(
                     | InterfaceRegistrationRejection::Draining
                     | InterfaceRegistrationRejection::Closed
             ) {
-                stop_special_interface_before_abort(kind).await;
+                stop_special_interface_before_abort(kind, &online).await;
             }
             rejected.stop_and_wait().await;
             return Err(match rejection {
@@ -6620,7 +6620,7 @@ async fn prepare_interface_with_post_init(
                     | InterfaceRegistrationRejection::Draining
                     | InterfaceRegistrationRejection::Closed
             ) {
-                stop_special_interface_before_abort(kind).await;
+                stop_special_interface_before_abort(kind, &online).await;
             }
             rejected.stop_and_wait().await;
             return Err(match rejection {
@@ -7119,7 +7119,7 @@ async fn rollback_prepared_interface(
 ) {
     prepared.online.store(false, Ordering::SeqCst);
     remove_interface_control_if_owner(interface_controls, prepared.id, prepared.registry_owner);
-    stop_special_interface_before_abort(prepared.kind).await;
+    stop_special_interface_before_abort(prepared.kind, &prepared.online).await;
     if let Some(registration) = prepared.registration.take() {
         registration.rollback().await;
     }
@@ -7139,7 +7139,7 @@ async fn rollback_published_interfaces(
             interface.id,
             interface.registry_owner,
         );
-        stop_special_interface_before_abort(interface.kind).await;
+        stop_special_interface_before_abort(interface.kind, &interface.online).await;
         if let Some(registration) = interface.registration.as_mut() {
             registration.stop_task_and_wait().await;
         }
@@ -7377,7 +7377,7 @@ async fn rollback_batch_interfaces(
             interface.id,
             interface.registry_owner,
         );
-        stop_special_interface_before_abort(interface.kind).await;
+        stop_special_interface_before_abort(interface.kind, &interface.online).await;
         if let Some(registration) = interface.registration.as_mut() {
             registration.stop_task_and_wait().await;
         }
@@ -7410,11 +7410,16 @@ async fn rollback_unreserved_interface(owned: OwnedInterfaceHandle, kind: Interf
         ..
     } = owned;
     handle.online.store(false, Ordering::SeqCst);
-    stop_special_interface_before_abort(kind).await;
+    stop_special_interface_before_abort(kind, &handle.online).await;
     crate::interface_registry::stop_unregistered_task(handle.read_task, driver).await;
 }
 
-async fn stop_special_interface_before_abort(kind: InterfaceKind) {
+async fn stop_special_interface_before_abort(
+    kind: InterfaceKind,
+    online: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    #[cfg(not(feature = "ble"))]
+    let _ = online;
     match kind.shutdown_strategy() {
         InterfaceShutdownStrategy::Abort => {}
         #[cfg(any(
@@ -7426,7 +7431,7 @@ async fn stop_special_interface_before_abort(kind: InterfaceKind) {
         InterfaceShutdownStrategy::ExactRNodeDriver => {}
         #[cfg(feature = "ble")]
         InterfaceShutdownStrategy::StopBlePeer => {
-            rns_interface::ble_peer::stop_ble_peer_interface().await;
+            rns_interface::ble_peer::stop_ble_peer_session(online).await;
         }
     }
 }
@@ -10458,9 +10463,10 @@ pub async fn spawn_auto_interface_runtime(
     spawn_auto_interface_runtime_with_config(handle, config).await
 }
 
-/// Spawn BLE Peer using the process-wide driver. `Some(event_tx)` replaces
-/// the global event dispatcher; `None` leaves the existing dispatcher in
-/// place. Registration success does not establish a connected peer.
+/// Spawn BLE Peer using the process-wide driver, which runs one session per
+/// process: a second spawn while one runs is refused. `Some(event_tx)`
+/// replaces the event dispatcher once the session is claimed; `None` leaves
+/// it in place. Registration success does not establish a connected peer.
 #[cfg(feature = "ble")]
 pub async fn spawn_ble_peer_runtime(
     handle: &ReticulumHandle,
@@ -10476,11 +10482,6 @@ pub async fn spawn_ble_peer_runtime(
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let config = rns_interface::ble_peer::BlePeerConfig::new(name, identity_hash);
 
-    // Install before start so initial scan/connect events aren't dropped.
-    if let Some(tx) = event_tx {
-        rns_interface::ble_peer::install_event_dispatcher(tx);
-    }
-
     let iface_handle = rns_interface::ble_peer::spawn_ble_peer_interface(
         config,
         id,
@@ -10488,13 +10489,13 @@ pub async fn spawn_ble_peer_runtime(
         handle.is_foreground.clone(),
         foreground_wake,
         seed_addresses,
+        event_tx,
     )
     .await
-    .map_err(|e| {
-        // Clear the dispatcher so a retry doesn't leak the orphaned channel.
-        rns_interface::ble_peer::clear_event_dispatcher();
-        format!("BLE Peer spawn failed: {e}")
-    })?;
+    .map_err(|e| format!("BLE Peer spawn failed: {e}"))?;
+    // Registration failures roll the session back themselves; this covers the
+    // caller dropping this future while registration is still pending.
+    let mut session = BlePeerSessionGuard(Some(iface_handle.online.clone()));
 
     // multipoint = true: BLE peers can't hear each other, so the transport must
     // relay announces back out this interface to reach its other peers.
@@ -10513,8 +10514,25 @@ pub async fn spawn_ble_peer_runtime(
     )
     .await
     .map_err(|error| format!("BLE Peer registration failed: {error}"))?;
+    session.0 = None;
     tracing::info!(name = %name, id, "runtime BLE Peer mesh interface spawned");
     Ok(id)
+}
+
+#[cfg(feature = "ble")]
+struct BlePeerSessionGuard(Option<Arc<std::sync::atomic::AtomicBool>>);
+
+#[cfg(feature = "ble")]
+impl Drop for BlePeerSessionGuard {
+    fn drop(&mut self) {
+        if let Some(online) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                rns_interface::ble_peer::stop_ble_peer_session(&online).await;
+            });
+        }
+    }
 }
 
 #[cfg(feature = "ble")]
@@ -10823,9 +10841,10 @@ async fn finish_interface_shutdown(
         ))]
         InterfaceShutdownStrategy::ExactRNodeDriver => {}
         #[cfg(feature = "ble")]
-        InterfaceShutdownStrategy::StopBlePeer => {
-            rns_interface::ble_peer::stop_ble_peer_interface().await;
-        }
+        InterfaceShutdownStrategy::StopBlePeer => match shutdown.online_flag() {
+            Some(online) => rns_interface::ble_peer::stop_ble_peer_session(&online).await,
+            None => rns_interface::ble_peer::stop_ble_peer_interface().await,
+        },
     }
 
     // Exact RNode ownership is retained in the registry. Request its local
