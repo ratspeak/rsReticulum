@@ -346,8 +346,6 @@ pub fn frame_for_tcp(data: &[u8], kiss_framing: bool) -> Vec<u8> {
     }
 }
 
-use crate::socket_tuning::set_socket_buffers;
-
 /// Why a reconnecting client's attempt failed, as its interface stats name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConnectError {
@@ -729,9 +727,10 @@ pub async fn spawn_tcp_client_observed(
 
             set_tcp_keepalive_tuned(&stream, config.i2p_tunneled);
 
-            // Nagle off for low-latency packets; larger buffers for bulk transfers.
+            // Nagle off for low-latency packets. Socket buffers stay with the kernel, as in
+            // TCPInterface.py: setting them turns autotuning off and caps a hop at the set size
+            // per round trip.
             let _ = stream.set_nodelay(true);
-            set_socket_buffers(&stream, 131072);
 
             let state = TcpInterfaceState::with_shared_counters(task_rxb.clone(), task_txb.clone());
             state.online.store(true, Ordering::SeqCst);
@@ -855,7 +854,6 @@ async fn spawn_tcp_accepted(
 
     set_tcp_keepalive_tuned(&stream, i2p_tunneled);
     let _ = stream.set_nodelay(true);
-    set_socket_buffers(&stream, 131072);
 
     let (reader, writer) = stream.into_split();
 

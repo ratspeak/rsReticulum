@@ -598,6 +598,12 @@ impl RNodeRuntimeSnapshot {
         }
     }
 
+    #[cfg(any(
+        feature = "serial",
+        feature = "rnode-tcp",
+        feature = "ble",
+        target_os = "android"
+    ))]
     fn record_attempt_failure(&mut self, reason: RNodeRuntimeReason) {
         let consecutive = match self.last_attempt_failure {
             Some(last) if last.reason == reason => last.consecutive.saturating_add(1),

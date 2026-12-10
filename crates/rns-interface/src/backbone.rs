@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use crate::hdlc;
-use crate::socket_tuning::{set_keepalive_tuned, set_socket_buffers};
+use crate::socket_tuning::set_keepalive_tuned;
 use crate::tcp::{ConnectDiagnostics, ConnectError};
 use crate::traits::{
     ByteCounter, InterfaceDirection, InterfaceHandle, InterfaceId, InterfaceMode, TunnelIdentity,
@@ -64,7 +64,9 @@ pub const DP_EC_RELEASE_ETA: f64 = 5.0;
 pub const DP_EC_DEAD_TIME: f64 = 12.0;
 /// Per-connection transmit high-water mark in framed bytes.
 pub const TX_HWM: u64 = 4 * 1024 * 1024;
-/// Receive buffer requested on accepted sockets (BackboneInterface.py DP_IC_RCVBUF).
+/// BackboneInterface.py's receive buffer for accepted sockets. Not applied: pinning a socket's
+/// buffer turns the kernel's autotuning off and caps a hop at about this much per round trip
+/// (about 5 Mbps on a 100 ms hop). Sockets keep the kernel's sizing, as TCPInterface's do.
 pub const DP_IC_RCVBUF: usize = 32768;
 
 /// Bounds process-global fast-flap state to a conservative few hundred KiB.
@@ -454,12 +456,10 @@ fn tune_stream(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
     let (idle, intvl, retries, user_timeout) = keepalive_durations();
     set_keepalive_tuned(stream, idle, intvl, retries, user_timeout);
-    set_socket_buffers(stream, HW_MTU as usize);
 }
 
 fn tune_accepted_stream(stream: &TcpStream) {
     tune_stream(stream);
-    let _ = socket2::SockRef::from(stream).set_recv_buffer_size(DP_IC_RCVBUF);
 }
 
 async fn backbone_read_loop(
@@ -1363,17 +1363,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_socket_requests_small_receive_buffer() {
+    async fn tuning_leaves_socket_buffers_to_the_kernel() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let _client = TcpStream::connect(addr).await.unwrap();
+        let untouched = TcpStream::connect(addr).await.unwrap();
+        let (_, _) = listener.accept().await.unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
         let (accepted, _) = listener.accept().await.unwrap();
+        tune_stream(&client);
         tune_accepted_stream(&accepted);
-        let rcvbuf = socket2::SockRef::from(&accepted)
-            .recv_buffer_size()
-            .unwrap();
-        // Linux doubles the request for bookkeeping overhead.
-        assert!(rcvbuf <= 2 * DP_IC_RCVBUF, "rcvbuf {rcvbuf}");
+        let sizes = |s: &TcpStream| {
+            let s = socket2::SockRef::from(s);
+            (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap())
+        };
+        // A pinned buffer would read back as its request (doubled on Linux), not the default.
+        assert_eq!(sizes(&client), sizes(&untouched));
+        assert_eq!(sizes(&accepted), sizes(&untouched));
     }
 
     #[test]

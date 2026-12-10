@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Moved to curve25519-dalek 5.1 (x25519-dalek and ed25519-dalek 3.0) and serde_json 1.0.157, clearing RUSTSEC-2026-0620, -0649, -0650 and -0659. No API or wire changes.
+- TCP and Backbone interfaces leave socket buffer sizes to the operating system, as Python's TCPInterface does. They pinned them (TCP at 128 KiB, Backbone at 1 MiB with 32 KiB to receive on accepted connections), which turns the kernel's autotuning off and capped each hop at about that much per round trip: a 60 ms hop at about 30 Mbps. Backbone's 32 KiB is a deliberate difference from BackboneInterface.py, which still pins it.
 - `rnsd-rs --exampleconfig` shows `hop_limiter` in a `[filter]` section, where it takes effect. A `hop_limiter` under `[reticulum]` still has no effect, as in Python Reticulum, and now logs a warning.
 
 ## 1.5.2 - 2026-12-08
