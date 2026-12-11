@@ -508,10 +508,39 @@ pub fn disconnect_all() {
     for addr in addrs {
         disconnect_peer(&addr);
     }
-    {
-        let mut g = online_flags().lock_unpoisoned();
-        g.clear();
-    }
+    online_flags().lock_unpoisoned().clear();
+    last_disconnect_reason().lock_unpoisoned().clear();
+    restored_adopted().lock_unpoisoned().clear();
+}
+
+/// Restored links waiting for the scan loop to give them a writer.
+fn restored_adopted() -> &'static Mutex<Vec<String>> {
+    static ADOPTED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    ADOPTED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Restored peers the scan loop hasn't installed yet, still connected.
+pub fn take_restored_adopted() -> Vec<Arc<ConnectedPeer>> {
+    let addresses: Vec<String> = restored_adopted().lock_unpoisoned().drain(..).collect();
+    let peers = connected_peers().lock_unpoisoned();
+    addresses
+        .iter()
+        .filter_map(|address| peers.get(address).cloned())
+        .filter(|peer| peer.online.load(Ordering::SeqCst))
+        .collect()
+}
+
+/// Turn TX notifications back on for a restored link. Called after the
+/// manager is PoweredOn: GATT commands sent from the restore callback are
+/// API misuse.
+pub fn ensure_notifying(peer: &ConnectedPeer) {
+    autoreleasepool(|_| unsafe {
+        let notifying: bool = msg_send![peer.tx_char.0, isNotifying];
+        if !notifying {
+            let _: () = msg_send![peer.peripheral.0,
+                setNotifyValue: true, forCharacteristic: peer.tx_char.0];
+        }
+    });
 }
 
 /// Adopt a restored peripheral using its cached service and characteristic
@@ -618,6 +647,7 @@ pub unsafe fn adopt_restored_peer(
         let mut g = connected_peers().lock_unpoisoned();
         g.insert(address.clone(), peer);
     }
+    restored_adopted().lock_unpoisoned().push(address.clone());
     tracing::info!(
         target: "ble_trace",
         step = "apple_connect.adopted_restored",
@@ -709,15 +739,12 @@ pub fn on_did_disconnect(address: &str, err: Option<String>) {
     if let Some(peer) = removed {
         peer.online.store(false, Ordering::SeqCst);
     }
-    if let Some(flag) = online_flags().lock_unpoisoned().remove(address) {
-        flag.store(false, Ordering::SeqCst);
-    }
-
-    let classified = classify_disconnect_reason(err.as_deref());
-    {
-        let mut g = last_disconnect_reason().lock_unpoisoned();
-        g.insert(address.to_string(), classified);
-    }
+    let tracked = online_flags()
+        .lock_unpoisoned()
+        .remove(address)
+        .map(|flag| flag.store(false, Ordering::SeqCst))
+        .is_some();
+    remember_disconnect_reason(tracked, address, classify_disconnect_reason(err.as_deref()));
 
     let reason = err.clone().unwrap_or_else(|| "peer disconnected".into());
     // Short-circuit any in-flight step so the awaiting task returns without
@@ -741,6 +768,16 @@ pub fn on_did_disconnect(address: &str, err: Option<String>) {
         address: address.into(),
         reason,
     });
+}
+
+/// Only a link the scan loop tracks is ever asked for its reason, so a failed
+/// connect or a rotated identifier never leaves an entry behind.
+fn remember_disconnect_reason(tracked: bool, address: &str, reason: DisconnectReason) {
+    if tracked {
+        last_disconnect_reason()
+            .lock_unpoisoned()
+            .insert(address.to_string(), reason);
+    }
 }
 
 fn install_pending(address: &str, kind: CallbackKind) -> oneshot::Receiver<Result<(), String>> {
@@ -1230,8 +1267,33 @@ mod tests {
     }
 
     #[test]
+    fn restored_queue_drops_links_that_are_gone() {
+        restored_adopted()
+            .lock_unpoisoned()
+            .push("restored-gone".into());
+        assert!(take_restored_adopted().is_empty());
+        assert!(
+            !restored_adopted()
+                .lock_unpoisoned()
+                .iter()
+                .any(|a| a == "restored-gone")
+        );
+    }
+
+    #[test]
+    fn only_tracked_links_leave_a_disconnect_reason() {
+        remember_disconnect_reason(false, "addr-untracked", DisconnectReason::Rotation);
+        assert_eq!(take_last_disconnect_reason("addr-untracked"), None);
+        remember_disconnect_reason(true, "addr-tracked", DisconnectReason::Rotation);
+        assert_eq!(
+            take_last_disconnect_reason("addr-tracked"),
+            Some(DisconnectReason::Rotation)
+        );
+    }
+
+    #[test]
     fn last_disconnect_reason_round_trip() {
-        let _ = last_disconnect_reason().lock_unpoisoned().drain();
+        let _ = last_disconnect_reason().lock_unpoisoned().remove("addr-x");
         last_disconnect_reason()
             .lock_unpoisoned()
             .insert("addr-x".into(), DisconnectReason::Rotation);

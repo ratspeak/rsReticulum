@@ -78,8 +78,8 @@
       "tier": "candidate-stable",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-interface.txt",
-      "itemCount": 1585,
-      "sha256": "b9dda1ac1198faf7a9bf6f2aacc4dad6351627fcfdd1437cf8b104ee885f4bc8"
+      "itemCount": 1587,
+      "sha256": "497756392686974a0b53f8f8df119907ae43c2938c1c3a53ec0b0460e3363117"
     },
     {
       "name": "rns-runtime",

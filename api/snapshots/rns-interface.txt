@@ -210,6 +210,7 @@ pub unsafe fn rns_interface::ble_central_apple_connect::adopt_restored_peer(allo
 pub async fn rns_interface::ble_central_apple_connect::connect_peer(alloc::string::String, rns_interface::ble_peer::PeerProtocol) -> core::result::Result<alloc::sync::Arc<rns_interface::ble_central_apple_connect::ConnectedPeer>, alloc::string::String>
 pub fn rns_interface::ble_central_apple_connect::disconnect_all()
 pub fn rns_interface::ble_central_apple_connect::disconnect_peer(&str)
+pub fn rns_interface::ble_central_apple_connect::ensure_notifying(&rns_interface::ble_central_apple_connect::ConnectedPeer)
 pub fn rns_interface::ble_central_apple_connect::is_connected(&str) -> bool
 pub fn rns_interface::ble_central_apple_connect::on_app_did_become_active()
 pub fn rns_interface::ble_central_apple_connect::on_app_will_resign_active()
@@ -219,6 +220,7 @@ pub fn rns_interface::ble_central_apple_connect::on_did_fail_connect(&str, alloc
 pub fn rns_interface::ble_central_apple_connect::prune_discovered()
 pub unsafe fn rns_interface::ble_central_apple_connect::record_discovered(alloc::string::String, *mut objc2::runtime::AnyObject)
 pub fn rns_interface::ble_central_apple_connect::take_last_disconnect_reason(&str) -> core::option::Option<rns_interface::ble_central_apple_connect::DisconnectReason>
+pub fn rns_interface::ble_central_apple_connect::take_restored_adopted() -> alloc::vec::Vec<alloc::sync::Arc<rns_interface::ble_central_apple_connect::ConnectedPeer>>
 pub fn rns_interface::ble_central_apple_connect::write_peer(&str, &[u8]) -> core::result::Result<(), alloc::string::String>
 pub mod rns_interface::ble_central_lifecycle
 pub enum rns_interface::ble_central_lifecycle::AdvertisedProtocol

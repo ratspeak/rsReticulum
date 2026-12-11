@@ -4,6 +4,7 @@
 
 #![cfg(any(target_os = "ios", target_os = "macos"))]
 
+use crate::LockUnpoisoned;
 use crate::ble_central_lifecycle::{
     CentralEvent, CentralLifecycle, CentralState, DiscoveryEvent, classify_protocol,
 };
@@ -89,33 +90,42 @@ pub async fn start_scan(
     ) {
         return Err(format!("BLE scan already in progress (state={cur:?})"));
     }
+    // A fatal state (permission denied, unsupported) is re-checked on every
+    // start: the user may have fixed it since.
+    if cur == CentralState::Failed {
+        apply_event(CentralEvent::Reset);
+    }
 
     apply_event(CentralEvent::StartRequested);
 
     let (tx, rx) = mpsc::unbounded_channel::<DiscoveryEvent>();
-    {
-        let mut g = discovery_tx()
-            .lock()
-            .map_err(|e| format!("discovery_tx lock poisoned: {e}"))?;
-        *g = Some(tx);
-    }
-    {
-        let mut g = scan_services()
-            .lock()
-            .map_err(|e| format!("scan_services lock poisoned: {e}"))?;
-        *g = services;
-    }
+    *discovery_tx().lock_unpoisoned() = Some(tx);
+    *scan_services().lock_unpoisoned() = services;
 
     // CoreBluetooth on macOS returns state=Unsupported on rapid alloc/release
     // cycles, so the first manager stays retained and later cycles just rotate
     // the discovery channel and reissue `scanForPeripheralsWithServices`.
     let existing_mgr: Option<*mut AnyObject> = {
-        match manager_slot().lock() {
-            Ok(g) if !g.0.is_null() => Some(g.0),
-            _ => None,
-        }
+        let g = manager_slot().lock_unpoisoned();
+        (!g.0.is_null()).then_some(g.0)
     };
     if let Some(mgr_raw) = existing_mgr {
+        let state: i64 = unsafe { msg_send![&*mgr_raw, state] };
+        if !should_scan(state) {
+            // Scanning a manager that isn't PoweredOn is API misuse; the
+            // state callback's recovery branch scans once the radio is up.
+            if let Some(reason) = fatal_state_reason(state) {
+                apply_event(CentralEvent::FatalError {
+                    reason: reason.into(),
+                });
+            }
+            tracing::info!(
+                state,
+                name = cb_state_name(state),
+                "Apple BLE Central: waiting for PoweredOn before rescanning"
+            );
+            return Ok(rx);
+        }
         unsafe {
             scan_with_manager(mgr_raw)
                 .map_err(|e| format!("rescan on persistent manager failed: {e}"))?;
@@ -130,12 +140,7 @@ pub async fn start_scan(
     }
 
     let (signal_tx, signal_rx) = std::sync::mpsc::channel::<()>();
-    {
-        let mut g = powered_on_tx()
-            .lock()
-            .map_err(|e| format!("powered_on_tx lock poisoned: {e}"))?;
-        *g = Some(signal_tx);
-    }
+    *powered_on_tx().lock_unpoisoned() = Some(signal_tx);
 
     // OS thread: raw `*mut AnyObject` isn't Send, and
     // `initWithDelegate:queue:nil` wires the delegate to CoreBluetooth's
@@ -189,9 +194,7 @@ pub async fn start_scan(
         // debug class-verify tripping on KVO-swizzled subclasses.
         let _: *mut AnyObject = msg_send![mgr_raw, retain];
 
-        if let Ok(mut g) = manager_slot().lock() {
-            *g = SendPtr(mgr_raw);
-        }
+        *manager_slot().lock_unpoisoned() = SendPtr(mgr_raw);
         tracing::info!("Apple BLE Central: manager created, waiting for PoweredOn");
 
         // 10s safety net; real Bluetooth-off/permission errors surface
@@ -215,50 +218,46 @@ pub async fn start_scan(
 /// Idempotent.
 pub async fn stop_scan() -> Result<(), String> {
     let cur = lifecycle().current();
-    if matches!(
-        cur,
-        CentralState::Idle | CentralState::Stopped | CentralState::Failed
-    ) {
+    if matches!(cur, CentralState::Idle | CentralState::Stopped) {
         tracing::debug!(state = ?cur, "Apple BLE Central: stop_scan is a no-op");
         return Ok(());
     }
-
-    apply_event(CentralEvent::StopRequested);
+    if cur != CentralState::Failed {
+        apply_event(CentralEvent::StopRequested);
+    }
 
     // Issue the ObjC calls outside the manager lock so concurrent
     // did_discover callbacks (which take the same lock) can't deadlock.
-    let mgr_ptr: *mut AnyObject = {
-        match manager_slot().lock() {
-            Ok(g) if !g.0.is_null() => g.0,
-            _ => {
-                // No manager ever constructed, or already torn down.
-                finalize_stop();
-                return Ok(());
+    let mgr_ptr = manager_slot().lock_unpoisoned().0;
+    if !mgr_ptr.is_null() {
+        // We do NOT release the manager — the next start_scan reuses it.
+        // Per-cycle release on macOS triggers CBManagerStateUnsupported.
+        autoreleasepool(|_| unsafe {
+            let state: i64 = msg_send![&*mgr_ptr, state];
+            // stopScan on a manager that isn't PoweredOn is API misuse.
+            if should_scan(state) {
+                let _: () = msg_send![&*mgr_ptr, stopScan];
             }
-        }
-    };
-
-    // We do NOT release the manager — the next start_scan reuses it.
-    // Per-cycle release on macOS triggers CBManagerStateUnsupported.
-    // `teardown_central` does the full release on interface shutdown.
-    autoreleasepool(|_| unsafe {
-        let _: () = msg_send![&*mgr_ptr, stopScan];
-    });
+        });
+    }
 
     finalize_stop();
     Ok(())
 }
 
 /// Detach the delegate, release this module's explicit manager retain, and
-/// clear its manager slot during interface shutdown. Per-cycle stops use
-/// [`stop_scan`] and retain the manager for reuse.
+/// clear its manager slot.
+#[deprecated(
+    since = "1.5.3",
+    note = "the manager is process-wide and reused across sessions; releasing it makes macOS report Bluetooth unsupported. Use stop_scan."
+)]
 pub async fn teardown_central() -> Result<(), String> {
     let _ = stop_scan().await;
 
-    let mgr_ptr: *mut AnyObject = match manager_slot().lock() {
-        Ok(g) if !g.0.is_null() => g.0,
-        _ => return Ok(()),
-    };
+    let mgr_ptr = manager_slot().lock_unpoisoned().0;
+    if mgr_ptr.is_null() {
+        return Ok(());
+    }
 
     unsafe {
         // Detach delegate before release so a late main-queue callback
@@ -270,27 +269,39 @@ pub async fn teardown_central() -> Result<(), String> {
         let _: () = msg_send![&*mgr_ptr, release];
     }
 
-    if let Ok(mut g) = manager_slot().lock() {
-        *g = SendPtr(std::ptr::null_mut());
-    }
+    *manager_slot().lock_unpoisoned() = SendPtr(std::ptr::null_mut());
 
     Ok(())
 }
 
+/// CBManagerState 5 is PoweredOn: the only state scanForPeripherals and
+/// stopScan are valid in.
+fn should_scan(state: i64) -> bool {
+    state == 5
+}
+
+/// States that need the user before Bluetooth can work.
+fn fatal_state_reason(state: i64) -> Option<&'static str> {
+    match state {
+        2 => Some("bluetooth unsupported"),
+        3 => Some("bluetooth permission denied"),
+        _ => None,
+    }
+}
+
 fn finalize_stop() {
-    if let Some(lock) = POWERED_ON_TX.get()
-        && let Ok(mut g) = lock.lock()
-    {
-        *g = None;
-    }
+    *powered_on_tx().lock_unpoisoned() = None;
     // Drop the discovery sender so receivers don't hang on recv.
-    if let Some(lock) = DISCOVERY_TX.get()
-        && let Ok(mut g) = lock.lock()
-    {
-        *g = None;
+    *discovery_tx().lock_unpoisoned() = None;
+    if lifecycle().current() == CentralState::StoppingScan {
+        apply_event(CentralEvent::ScanStopped);
     }
-    apply_event(CentralEvent::ScanStopped);
-    apply_event(CentralEvent::Reset);
+    if matches!(
+        lifecycle().current(),
+        CentralState::Stopped | CentralState::Failed
+    ) {
+        apply_event(CentralEvent::Reset);
+    }
 }
 
 pub fn current_state() -> CentralState {
@@ -301,8 +312,7 @@ pub fn current_state() -> CentralState {
 /// Connection setup uses the manager that performed discovery. Callers must
 /// coordinate teardown; this accessor does not extend the pointer's lifetime.
 pub fn central_manager_ptr() -> Option<*mut AnyObject> {
-    let lock = MANAGER_PTR.get()?;
-    let g = lock.lock().ok()?;
+    let g = MANAGER_PTR.get()?.lock_unpoisoned();
     if g.0.is_null() { None } else { Some(g.0) }
 }
 
@@ -359,13 +369,7 @@ fn get_delegate_class() -> &'static AnyClass {
                 // PoweredOn: signal the start_scan worker, or reissue
                 // scanForPeripherals if the worker already exited (recovery).
                 5 => {
-                    let tx = match powered_on_tx().lock() {
-                        Ok(mut g) => g.take(),
-                        Err(e) => {
-                            tracing::error!("Apple BLE Central: powered_on_tx lock err: {e}");
-                            return;
-                        }
-                    };
+                    let tx = powered_on_tx().lock_unpoisoned().take();
                     if let Some(tx) = tx {
                         if let Err(e) = tx.send(()) {
                             tracing::error!(
@@ -391,15 +395,11 @@ fn get_delegate_class() -> &'static AnyClass {
                         );
                         return;
                     };
-                    let mgr_ptr = match mgr_lock.lock() {
-                        Ok(g) if !g.0.is_null() => g.0,
-                        _ => {
-                            tracing::warn!(
-                                "Apple BLE Central: recovery PoweredOn but manager is null"
-                            );
-                            return;
-                        }
-                    };
+                    let mgr_ptr = mgr_lock.lock_unpoisoned().0;
+                    if mgr_ptr.is_null() {
+                        tracing::warn!("Apple BLE Central: recovery PoweredOn but manager is null");
+                        return;
+                    }
                     unsafe {
                         match scan_with_manager(mgr_ptr) {
                             Ok(()) => {
@@ -588,10 +588,10 @@ fn get_delegate_class() -> &'static AnyClass {
             // No sender means stop_scan raced us between the radio event
             // and this callback — drop silently.
             if let Some(lock) = DISCOVERY_TX.get()
-                && let Ok(g) = lock.lock()
-                    && let Some(tx) = g.as_ref() {
-                        let _ = tx.send(event);
-                    }
+                && let Some(tx) = lock.lock_unpoisoned().as_ref()
+            {
+                let _ = tx.send(event);
+            }
         }
 
         // Connection-state callbacks share this delegate (one delegate per
@@ -736,10 +736,7 @@ unsafe fn nserror_message(err: *mut AnyObject) -> String {
 /// `mgr_raw` must be a retained, non-null `CBCentralManager` whose delegate
 /// has been installed and whose `state` is PoweredOn.
 unsafe fn scan_with_manager(mgr_raw: *mut AnyObject) -> Result<(), String> {
-    let services = scan_services()
-        .lock()
-        .map_err(|e| format!("scan_services lock poisoned: {e}"))?
-        .clone();
+    let services = scan_services().lock_unpoisoned().clone();
 
     crate::apple_objc::catch_objc("scanForPeripheralsWithServices", || unsafe {
         scan_with_services(mgr_raw, &services)
@@ -935,5 +932,15 @@ mod tests {
         assert_eq!(cb_state_name(4), "poweredOff");
         assert_eq!(cb_state_name(5), "poweredOn");
         assert_eq!(cb_state_name(99), "?");
+    }
+
+    #[test]
+    fn scans_only_a_powered_on_manager() {
+        assert!(should_scan(5));
+        for state in [0, 1, 2, 3, 4] {
+            assert!(!should_scan(state));
+        }
+        assert_eq!(fatal_state_reason(3), Some("bluetooth permission denied"));
+        assert_eq!(fatal_state_reason(4), None);
     }
 }
