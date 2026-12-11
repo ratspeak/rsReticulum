@@ -1629,6 +1629,7 @@ impl rns_runtime::reticulum::ReticulumHandle
 pub async fn rns_runtime::reticulum::ReticulumHandle::attach_interface(&self, &str) -> core::result::Result<core::option::Option<bool>, rns_runtime::reticulum::ControlError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::await_path(&self, [u8; 16], core::time::Duration) -> core::result::Result<(), rns_transport::await_path::AwaitPathError>
 pub fn rns_runtime::reticulum::ReticulumHandle::blackhole_sources(&self) -> &[[u8; 16]]
+pub fn rns_runtime::reticulum::ReticulumHandle::configured_ble_peer_name(&self) -> core::option::Option<alloc::string::String>
 pub async fn rns_runtime::reticulum::ReticulumHandle::connect_link(&self, [u8; 16], rns_identity::identity::Identity, rns_runtime::reticulum::LinkConnectOptions) -> core::result::Result<rns_runtime::link_session::LinkSession, rns_runtime::reticulum::LinkConnectError>
 pub fn rns_runtime::reticulum::ReticulumHandle::deferred_android_ble_rnodes(&self) -> alloc::vec::Vec<rns_runtime::interface_factory::BleRNodeInterfaceConfig>
 pub async fn rns_runtime::reticulum::ReticulumHandle::detach_interface(&self, &str) -> core::result::Result<core::option::Option<bool>, rns_runtime::reticulum::ControlError>
@@ -1665,6 +1666,7 @@ pub async fn rns_runtime::reticulum::ReticulumHandle::request_path(&self, [u8; 1
 pub async fn rns_runtime::reticulum::ReticulumHandle::required_announces_only(&self, bool) -> bool
 pub fn rns_runtime::reticulum::ReticulumHandle::rnode_runtime(&self, rns_interface::traits::InterfaceId) -> core::result::Result<rns_runtime::reticulum::RNodeRuntimeObserver, rns_runtime::reticulum::RNodeRuntimeLookupError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::send_to(&self, &rns_identity::destination::Destination, &[u8], rns_runtime::reticulum::SendOptions) -> core::result::Result<rns_runtime::reticulum::SendResult, rns_runtime::reticulum::SendError>
+pub async fn rns_runtime::reticulum::ReticulumHandle::set_ble_peer_enabled(&self, bool) -> core::option::Option<bool>
 pub fn rns_runtime::reticulum::ReticulumHandle::shared_instance_state(&self) -> core::option::Option<rns_runtime::shared_instance::SharedInstanceState>
 pub fn rns_runtime::reticulum::ReticulumHandle::should_use_implicit_proof(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::shutdown_and_wait(&self)
@@ -2014,6 +2016,7 @@ impl rns_runtime::reticulum::ReticulumHandle
 pub async fn rns_runtime::reticulum::ReticulumHandle::attach_interface(&self, &str) -> core::result::Result<core::option::Option<bool>, rns_runtime::reticulum::ControlError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::await_path(&self, [u8; 16], core::time::Duration) -> core::result::Result<(), rns_transport::await_path::AwaitPathError>
 pub fn rns_runtime::reticulum::ReticulumHandle::blackhole_sources(&self) -> &[[u8; 16]]
+pub fn rns_runtime::reticulum::ReticulumHandle::configured_ble_peer_name(&self) -> core::option::Option<alloc::string::String>
 pub async fn rns_runtime::reticulum::ReticulumHandle::connect_link(&self, [u8; 16], rns_identity::identity::Identity, rns_runtime::reticulum::LinkConnectOptions) -> core::result::Result<rns_runtime::link_session::LinkSession, rns_runtime::reticulum::LinkConnectError>
 pub fn rns_runtime::reticulum::ReticulumHandle::deferred_android_ble_rnodes(&self) -> alloc::vec::Vec<rns_runtime::interface_factory::BleRNodeInterfaceConfig>
 pub async fn rns_runtime::reticulum::ReticulumHandle::detach_interface(&self, &str) -> core::result::Result<core::option::Option<bool>, rns_runtime::reticulum::ControlError>
@@ -2050,6 +2053,7 @@ pub async fn rns_runtime::reticulum::ReticulumHandle::request_path(&self, [u8; 1
 pub async fn rns_runtime::reticulum::ReticulumHandle::required_announces_only(&self, bool) -> bool
 pub fn rns_runtime::reticulum::ReticulumHandle::rnode_runtime(&self, rns_interface::traits::InterfaceId) -> core::result::Result<rns_runtime::reticulum::RNodeRuntimeObserver, rns_runtime::reticulum::RNodeRuntimeLookupError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::send_to(&self, &rns_identity::destination::Destination, &[u8], rns_runtime::reticulum::SendOptions) -> core::result::Result<rns_runtime::reticulum::SendResult, rns_runtime::reticulum::SendError>
+pub async fn rns_runtime::reticulum::ReticulumHandle::set_ble_peer_enabled(&self, bool) -> core::option::Option<bool>
 pub fn rns_runtime::reticulum::ReticulumHandle::shared_instance_state(&self) -> core::option::Option<rns_runtime::shared_instance::SharedInstanceState>
 pub fn rns_runtime::reticulum::ReticulumHandle::should_use_implicit_proof(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::shutdown_and_wait(&self)

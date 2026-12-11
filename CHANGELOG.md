@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ReticulumHandle::set_ble_peer_enabled` starts or stops the configured `BLEPeerInterface` for an embedder's own switch, without turning on `enable_interface_management`; `configured_ble_peer_name` names it.
 - `BLEPeerInterface` in the config file runs Bluetooth Peer from `rnsd-rs` and any embedder: `advertise`, `connect`, `max_peers`, `min_rssi` and (Linux) `adapter`, Gateway mode unless set, one per process. Interface stats show it as `BLEPeerInterface[name]` with its peer count, and with no embedder its connects, disconnects and radio state go to the log. Release archives build `rns-tools` with the new `ble` feature (Linux then needs libdbus-1), and `rnsd-rs` on macOS runs beside the main run loop and carries its Bluetooth usage description, so CoreBluetooth works from a terminal. `rnsd-rs --exampleconfig` ends with a commented example. See the [1.5 migration guide](api/migrations/1.5.md).
 - An interface that is enabled but needs a feature or platform this build lacks fails start-up (or is recorded with `keep_starting_after_interface_failure`) instead of being skipped silently; `enabled = no` is still a quiet skip.
 - Bluetooth Peer counts subscribed centrals as peers, so a node that only serves (`connect = no`) shows On; leaves room for an IFAC tag on a full 500-byte packet; and can pin `max_peers` and `min_rssi` per session.

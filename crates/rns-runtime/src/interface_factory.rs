@@ -4468,6 +4468,34 @@ mod tests {
         assert!(found.is_ok(), "path request never reached the server");
     }
 
+    #[cfg(feature = "ble")]
+    #[tokio::test]
+    async fn the_ble_peer_switch_finds_the_configured_section() {
+        // Both off, so nothing touches the Bluetooth radio.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config"),
+            "[reticulum]\nshare_instance = No\nenable_transport = No\n\n[interfaces]\n\
+             [[Pi Mesh]]\ntype = BLEPeerInterface\nenabled = no\n\
+             [[Spare]]\ntype = BLEPeerInterface\nenabled = no\n",
+        )
+        .unwrap();
+        let (handle, shutdown) = start_standalone(&dir).await;
+        assert_eq!(
+            handle.configured_ble_peer_name().as_deref(),
+            Some("Pi Mesh")
+        );
+        assert_eq!(handle.set_ble_peer_enabled(false).await, Some(true));
+        std::fs::write(
+            dir.path().join("config"),
+            "[reticulum]\nshare_instance = No\nenable_transport = No\n\n[interfaces]\n",
+        )
+        .unwrap();
+        assert_eq!(handle.configured_ble_peer_name(), None);
+        assert_eq!(handle.set_ble_peer_enabled(true).await, None);
+        shutdown.trigger();
+    }
+
     #[tokio::test]
     async fn startup_with_unreachable_tcp_client_returns_within_initial_connect_timeout() {
         // An address that never answers makes the attempt run to its timeout.

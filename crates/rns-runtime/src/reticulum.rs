@@ -2381,6 +2381,40 @@ impl ReticulumHandle {
         Ok(self.detach_running_interface(name).await)
     }
 
+    /// The configuration's `BLEPeerInterface` section, an enabled one first.
+    #[cfg(feature = "ble")]
+    pub fn configured_ble_peer_name(&self) -> Option<String> {
+        let config = Config::from_file(&self.config_dir.join("config")).ok()?;
+        let sections: Vec<_> = config
+            .subsections("interfaces")
+            .into_iter()
+            .filter(|(_, section)| section.get("type") == Some("BLEPeerInterface"))
+            .collect();
+        sections
+            .iter()
+            .find(|(_, section)| section.interface_enabled())
+            .or(sections.first())
+            .map(|(name, _)| name.to_string())
+    }
+
+    /// Start or stop the configured Bluetooth Peer interface for an embedder's
+    /// own switch, without `enable_interface_management`. `None` when the
+    /// configuration has no `BLEPeerInterface` section or this is a
+    /// shared-instance client; otherwise whether it now runs as asked.
+    #[cfg(feature = "ble")]
+    pub async fn set_ble_peer_enabled(&self, enabled: bool) -> Option<bool> {
+        if self.instance_mode == InstanceMode::Client {
+            return None;
+        }
+        let name = self.configured_ble_peer_name()?;
+        let running = self.running_interface(&name).await.is_some();
+        Some(match (enabled, running) {
+            (true, true) | (false, false) => true,
+            (true, false) => self.attach_configured_interface(&name).await == Some(true),
+            (false, true) => self.detach_running_interface(&name).await == Some(true),
+        })
+    }
+
     /// Python `Reticulum.reload_interface`: detaches a running interface and
     /// attaches it again from the current configuration (Reticulum.py).
     pub async fn reload_interface(&self, name: &str) -> Result<Option<bool>, ControlError> {
