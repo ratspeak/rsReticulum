@@ -11589,7 +11589,12 @@ fn load_or_create_transport_identity(path: &Path) -> Identity {
             "failed to persist transport identity — path request identity will change on restart");
     };
     if path.exists() {
-        // An unreadable file is replaced.
+        // Another process may have published it since the read above (the
+        // hard link below only ever shows a whole file): read it again, and
+        // replace only a file that is still unreadable.
+        if let Ok(existing) = Identity::from_file(path) {
+            return existing;
+        }
         if let Err(e) = identity.to_file(path) {
             warn(&e);
         }
