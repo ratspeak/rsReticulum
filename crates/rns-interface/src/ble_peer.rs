@@ -385,7 +385,7 @@ fn has_connect_candidate<'a>(
     linked_to_us: &[String],
     recently_disc: &RecentlyDisconnected,
 ) -> bool {
-    connected.len() < MAX_PEERS
+    connected.len() < max_peers()
         && scanned.any(|address| {
             !connected.contains_key(address)
                 && !linked_to_us.iter().any(|peer| peer == address)
@@ -543,14 +543,47 @@ pub fn clear_event_dispatcher() {
 /// can happen during burst events. Log so we see it instead of state silently
 /// going stale (e.g. UI stuck "Scanning…" because a Connected was dropped).
 pub(crate) fn dispatch_event(event: BlePeerEvent) {
-    if let Ok(slot) = event_dispatch_slot().read()
-        && let Some(tx) = slot.as_ref()
-        && let Err(e) = tx.try_send(event)
-    {
-        tracing::warn!(
-            error = %e,
-            "BLE peer event dispatch dropped — relay channel full or closed"
-        );
+    let Ok(slot) = event_dispatch_slot().read() else {
+        return;
+    };
+    match slot.as_ref() {
+        Some(tx) => {
+            if let Err(e) = tx.try_send(event) {
+                tracing::warn!(
+                    error = %e,
+                    "BLE peer event dispatch dropped — relay channel full or closed"
+                );
+            }
+        }
+        // Headless (rnsd-rs): the log is the only place these show.
+        None => log_undispatched(&event),
+    }
+}
+
+fn log_undispatched(event: &BlePeerEvent) {
+    match event {
+        BlePeerEvent::Connected { address, .. } => {
+            tracing::info!(peer = %address, "Bluetooth Peer: connected")
+        }
+        BlePeerEvent::Disconnected { address, reason } => {
+            tracing::info!(peer = %address, %reason, "Bluetooth Peer: disconnected")
+        }
+        BlePeerEvent::PeripheralUnavailable { reason } => tracing::info!(
+            %reason,
+            "Bluetooth Peer: GATT server unavailable, connecting out only"
+        ),
+        BlePeerEvent::StatusChanged { state, peer_count } => {
+            tracing::info!(?state, peer_count, "Bluetooth Peer: status")
+        }
+        BlePeerEvent::IdentityResolved {
+            address,
+            identity_hash,
+        } => {
+            tracing::debug!(peer = %address, identity = %identity_hash, "Bluetooth Peer: identity")
+        }
+        BlePeerEvent::Discovered { .. }
+        | BlePeerEvent::SubscribeReady { .. }
+        | BlePeerEvent::RssiUpdate { .. } => {}
     }
 }
 
@@ -577,7 +610,10 @@ pub(crate) enum Role {
 struct RadioHealth {
     central: Option<RoleRadio>,
     peripheral: Option<RoleRadio>,
+    /// Links we opened.
     peers: usize,
+    /// Centrals subscribed to our GATT server.
+    subscribers: usize,
 }
 
 impl RadioHealth {
@@ -586,9 +622,19 @@ impl RadioHealth {
             central: Some(RoleRadio::Ready),
             peripheral: Some(RoleRadio::Ready),
             peers: 0,
+            subscribers: 0,
         }
     }
+
+    /// Both directions; a device linked both ways counts twice.
+    fn total(&self) -> usize {
+        self.peers + self.subscribers
+    }
 }
+
+/// The interface's peer count for stats, read without a lock on the
+/// transport actor.
+static PEER_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 /// A radio that is off or needs permission outranks the peer count.
 fn peer_state(health: &RadioHealth) -> PeerState {
@@ -600,7 +646,7 @@ fn peer_state(health: &RadioHealth) -> PeerState {
         PeerState::PermissionNeeded
     } else if running.clone().count() > 0 && running.clone().all(|r| *r == RoleRadio::Unavailable) {
         PeerState::Unavailable
-    } else if health.peers > 0 {
+    } else if health.total() > 0 {
         PeerState::On
     } else {
         PeerState::Starting
@@ -619,7 +665,8 @@ fn update_health(update: impl FnOnce(&mut RadioHealth)) {
     let publish = {
         let mut slot = health_slot().lock_unpoisoned();
         update(&mut slot.0);
-        let next = (peer_state(&slot.0), slot.0.peers);
+        PEER_TOTAL.store(slot.0.total() as u64, Ordering::Relaxed);
+        let next = (peer_state(&slot.0), slot.0.total());
         (slot.1 != Some(next)).then(|| {
             slot.1 = Some(next);
             next
@@ -634,8 +681,15 @@ fn report_peers(peers: usize) {
     update_health(|health| health.peers = peers);
 }
 
+fn report_subscribers(subscribers: usize) {
+    update_health(|health| health.subscribers = subscribers);
+}
+
+/// A role the session runs without (`advertise = no`, `connect = no`) stays
+/// `None` whatever its platform code reports.
 #[allow(dead_code)] // Called by the platform supervisors.
 pub(crate) fn report_role(role: Role, radio: Option<RoleRadio>) {
+    let radio = radio.filter(|_| role_enabled(role));
     update_health(|health| match role {
         Role::Central => health.central = radio,
         Role::Peripheral => health.peripheral = radio,
@@ -708,7 +762,11 @@ impl PowerRule {
 }
 
 fn reset_health() {
-    *health_slot().lock_unpoisoned() = (RadioHealth::starting(), None);
+    let settings = settings();
+    let mut health = RadioHealth::starting();
+    health.central = health.central.filter(|_| settings.connect);
+    health.peripheral = health.peripheral.filter(|_| settings.advertise);
+    *health_slot().lock_unpoisoned() = (health, None);
     update_health(|_| {});
 }
 
@@ -991,20 +1049,107 @@ async fn stop_session_locked() {
 #[derive(Debug, Clone)]
 pub struct BlePeerConfig {
     pub name: String,
-    /// 16-byte Reticulum identity hash for this node.
+    #[deprecated(
+        since = "1.5.3",
+        note = "unused: no platform serves the identity over GATT; peers learn it from signed announces"
+    )]
     pub identity_hash: Vec<u8>,
     pub mode: InterfaceMode,
+    /// Run the GATT server and advertise. Default true.
+    pub advertise: bool,
+    /// Scan for peers and connect out. Default true.
+    pub connect: bool,
+    /// Most outgoing links. Default [`MAX_PEERS`].
+    pub max_peers: usize,
+    /// Ignore peers heard weaker than this (dBm). `None` keeps the platform
+    /// default: [`MIN_RSSI`] on Apple and Android, no floor on Linux and Windows.
+    pub min_rssi: Option<i16>,
+    /// Linux adapter name such as `hci1`; `None` picks `hci0`, else the lowest
+    /// name. Ignored on other platforms.
+    pub adapter: Option<String>,
 }
 
 impl BlePeerConfig {
     /// Gateway, as upstream configures a discoverable attach point: a transport
     /// node then looks up paths its BLE peers ask for and does not know.
+    #[allow(deprecated)]
     pub fn new(name: &str, identity_hash: Vec<u8>) -> Self {
         Self {
             name: name.to_string(),
             identity_hash,
             mode: InterfaceMode::Gateway,
+            advertise: true,
+            connect: true,
+            max_peers: MAX_PEERS,
+            min_rssi: None,
+            adapter: None,
         }
+    }
+}
+
+/// The running session's options, read by the platform loops.
+#[derive(Debug, Clone)]
+struct SessionSettings {
+    advertise: bool,
+    connect: bool,
+    max_peers: usize,
+    min_rssi: Option<i16>,
+    adapter: Option<String>,
+}
+
+impl SessionSettings {
+    const DEFAULT: Self = Self {
+        advertise: true,
+        connect: true,
+        max_peers: MAX_PEERS,
+        min_rssi: None,
+        adapter: None,
+    };
+}
+
+fn session_settings() -> &'static std::sync::RwLock<SessionSettings> {
+    static SETTINGS: std::sync::RwLock<SessionSettings> =
+        std::sync::RwLock::new(SessionSettings::DEFAULT);
+    &SETTINGS
+}
+
+fn settings() -> SessionSettings {
+    session_settings()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn max_peers() -> usize {
+    settings().max_peers
+}
+
+/// The configured floor, else [`MIN_RSSI`] where the platform has always
+/// applied it.
+#[cfg_attr(
+    not(any(test, target_os = "android", target_os = "ios", target_os = "macos")),
+    allow(dead_code)
+)]
+fn rssi_floor() -> Option<i16> {
+    settings().min_rssi.or(cfg!(any(
+        test,
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+    .then_some(MIN_RSSI))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn adapter_name() -> Option<String> {
+    settings().adapter
+}
+
+fn role_enabled(role: Role) -> bool {
+    let settings = settings();
+    match role {
+        Role::Central => settings.connect,
+        Role::Peripheral => settings.advertise,
     }
 }
 
@@ -1447,7 +1592,7 @@ async fn apple_scan_mesh_peers(timeout_secs: u64) -> Result<Vec<BlePeer>, String
     Ok(peers)
 }
 
-/// Drops weaker-than-[`MIN_RSSI`]; keeps strongest RSSI per peer. Used by Apple's
+/// Drops peers under the RSSI floor; keeps strongest RSSI per peer. Used by Apple's
 /// `apple_scan_mesh_peers` (Apple-only) and by `sighting_tests` (all
 /// platforms when `cfg(test, feature = "ble")`); on a Linux/Windows
 /// release build neither caller is compiled, so the compiler reports
@@ -1460,7 +1605,7 @@ fn merge_sighting(
 ) {
     use crate::ble_central_lifecycle::AdvertisedProtocol;
 
-    if event.rssi < MIN_RSSI {
+    if rssi_floor().is_some_and(|floor| event.rssi < floor) {
         return;
     }
     let protocol = match event.protocol {
@@ -4618,6 +4763,17 @@ mod linux_peripheral {
         }
     }
 
+    /// BlueZ names no subscriber, so centrals that wrote to us within three
+    /// keepalive intervals stand in for the subscriber count.
+    pub fn recent_writer_count() -> usize {
+        let window = KEEPALIVE_INTERVAL * KEEPALIVE_MAX_MISSES;
+        writer_mtus()
+            .lock_unpoisoned()
+            .values()
+            .filter(|(_, seen)| seen.elapsed() < window)
+            .count()
+    }
+
     /// Notification frame size: the smallest recent central's payload, under
     /// the desktop ceiling (which also covers centrals that have not written).
     pub fn notify_payload_limit() -> usize {
@@ -4738,7 +4894,7 @@ mod linux_peripheral {
             Ok(session) => session,
             Err(e) => return Round::Failed(format!("Linux BLE peripheral: bluer session: {e}")),
         };
-        let (probe, adapter) = match session.default_adapter().await {
+        let (probe, adapter) = match super::bluer_adapter(&session).await {
             Err(_) => (RadioProbe::Missing, None),
             Ok(adapter) => match adapter.is_powered().await {
                 Ok(true) => (RadioProbe::On, Some(adapter)),
@@ -5671,7 +5827,9 @@ const CENTRAL_CAN_POWER_RADIO: bool = cfg!(target_os = "linux");
 #[cfg(all(feature = "ble", any(target_os = "linux", target_os = "windows")))]
 async fn central_radio_probe(adapter: &mut Option<btleplug::platform::Adapter>) -> RadioProbe {
     if adapter.is_none() {
-        *adapter = crate::ble_rnode::get_adapter().await.ok();
+        *adapter = crate::ble_rnode::get_named_adapter(adapter_name().as_deref())
+            .await
+            .ok();
     }
     let Some(current) = adapter.as_ref() else {
         return RadioProbe::Missing;
@@ -5700,8 +5858,17 @@ async fn central_power_on() {
     }
 }
 
-/// BlueZ reads through `bluer`, on the adapter `bluer` and the central both
-/// pick (`hci0`, else the lowest name).
+/// The configured adapter, else the one `bluer` and the central both pick
+/// (`hci0`, else the lowest name).
+#[cfg(target_os = "linux")]
+async fn bluer_adapter(session: &bluer::Session) -> bluer::Result<bluer::Adapter> {
+    match adapter_name() {
+        Some(name) => session.adapter(&name),
+        None => session.default_adapter().await,
+    }
+}
+
+/// BlueZ reads through `bluer`, on the adapter both roles use.
 #[cfg(all(feature = "ble", target_os = "linux"))]
 mod linux_radio {
     use super::RadioProbe;
@@ -5724,7 +5891,7 @@ mod linux_radio {
         let Ok(session) = session().await else {
             return RadioProbe::Missing;
         };
-        let Ok(adapter) = session.default_adapter().await else {
+        let Ok(adapter) = super::bluer_adapter(&session).await else {
             return RadioProbe::Missing;
         };
         match adapter.is_powered().await {
@@ -5736,7 +5903,9 @@ mod linux_radio {
 
     pub(super) async fn power_on() -> Result<(), String> {
         let session = session().await?;
-        let adapter = session.default_adapter().await.map_err(|e| e.to_string())?;
+        let adapter = super::bluer_adapter(&session)
+            .await
+            .map_err(|e| e.to_string())?;
         adapter.set_powered(true).await.map_err(|e| e.to_string())
     }
 }
@@ -5983,7 +6152,7 @@ fn remembered_peer_candidate(
     held: &[String],
     recent: &RecentlyDisconnected,
 ) -> Option<BlePeer> {
-    if connected.len() >= MAX_PEERS {
+    if connected.len() >= max_peers() {
         return None;
     }
     let mut entries: Vec<_> = recent
@@ -6606,6 +6775,15 @@ pub async fn spawn_ble_peer_interface(
     // fully claimed, so a dropped spawn can't leave it half-made.
     let _lifecycle = lifecycle_lock().lock().await;
     let (generation, online) = begin_ble_peer_session()?;
+    *session_settings()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = SessionSettings {
+        advertise: config.advertise,
+        connect: config.connect,
+        max_peers: config.max_peers.max(1),
+        min_rssi: config.min_rssi,
+        adapter: config.adapter.clone(),
+    };
     // After the claim, so a refused spawn can't replace the live dispatcher;
     // before the first status, so start-up events reach it. `None` keeps
     // whatever dispatcher is installed.
@@ -6617,13 +6795,17 @@ pub async fn spawn_ble_peer_interface(
 
     // Peripheral start-up (GATT server + advertising) can block on the
     // platform, so it runs beside the session; stop joins it.
-    let identity_hash = config.identity_hash.clone();
-    let peripheral_name = name.clone();
-    *peripheral_start_slot().lock_unpoisoned() = Some(tokio::spawn(async move {
-        if let Err(e) = start_peripheral_session(&identity_hash, generation).await {
-            tracing::warn!(name = %peripheral_name, error = %e, "BLE Peripheral start failed, running Central-only");
-        }
-    }));
+    if config.advertise {
+        #[allow(deprecated)]
+        let identity_hash = config.identity_hash.clone();
+        let peripheral_name = name.clone();
+        *peripheral_start_slot().lock_unpoisoned() = Some(tokio::spawn(async move {
+            if let Err(e) = start_peripheral_session(&identity_hash, generation).await {
+                tracing::warn!(name = %peripheral_name, error = %e, "BLE Peripheral start failed, running Central-only");
+            }
+        }));
+        track_child_task(generation, tokio::spawn(subscriber_census(generation)));
+    }
 
     // Anti-loop / source filter: records which peer just delivered each
     // payload so the fan-out skips echoing it back. Shared across the
@@ -6977,6 +7159,10 @@ pub async fn spawn_ble_peer_interface(
         let wake = foreground_wake.clone();
 
         tokio::spawn(async move {
+            if !role_enabled(Role::Central) {
+                // `connect = no`: the handle stays up for the GATT server.
+                return std::future::pending().await;
+            }
             // Connected peers keyed by BLE address. Identity-keyed dedupe
             // lives at the transport layer once signed announces arrive.
             let mut connected_addrs: HashMap<String, Arc<AtomicBool>> = HashMap::new();
@@ -7121,12 +7307,12 @@ pub async fn spawn_ble_peer_interface(
                                 continue;
                             }
 
-                            // Enforce MAX_PEERS limit
-                            if connected_addrs.len() >= MAX_PEERS {
-                                tracing::debug!(
-                                    "BLE mesh: MAX_PEERS ({MAX_PEERS}) reached, skipping"
-                                );
+                            if connected_addrs.len() >= max_peers() {
+                                tracing::debug!("BLE mesh: max_peers reached, skipping");
                                 break;
+                            }
+                            if rssi_floor().is_some_and(|floor| peer.rssi < floor) {
+                                continue;
                             }
 
                             // Skip peers in reconnect backoff.
@@ -7324,6 +7510,10 @@ pub async fn spawn_ble_peer_interface(
         let wake = foreground_wake.clone();
 
         tokio::spawn(async move {
+            if !role_enabled(Role::Central) {
+                // `connect = no`: the handle stays up for the GATT server.
+                return std::future::pending().await;
+            }
             let mut connected_addrs: HashMap<String, Arc<AtomicBool>> = HashMap::new();
             let mut scan_interval = SCAN_ACTIVE_INTERVAL;
             let central = AppleCentral {
@@ -7452,10 +7642,8 @@ pub async fn spawn_ble_peer_interface(
                                 );
                                 continue;
                             }
-                            if connected_addrs.len() >= MAX_PEERS {
-                                tracing::debug!(
-                                    "Apple BLE mesh: MAX_PEERS ({MAX_PEERS}) reached, skipping"
-                                );
+                            if connected_addrs.len() >= max_peers() {
+                                tracing::debug!("Apple BLE mesh: max_peers reached, skipping");
                                 break;
                             }
                             if reconnect_in_backoff(&recently_disc, &peer.ble_address) {
@@ -7570,6 +7758,10 @@ pub async fn spawn_ble_peer_interface(
         let wake = foreground_wake.clone();
 
         tokio::spawn(async move {
+            if !role_enabled(Role::Central) {
+                // `connect = no`: the handle stays up for the GATT server.
+                return std::future::pending().await;
+            }
             // Scan timeout per cycle — short enough to feel responsive when a
             // new peer powers on, long enough to catch low-duty-cycle adverts.
             const SCAN_TIMEOUT_MS: i64 = 3000;
@@ -7644,7 +7836,7 @@ pub async fn spawn_ble_peer_interface(
                 let have_candidate = has_connect_candidate(
                     scan_results
                         .iter()
-                        .filter(|(_, rssi, _)| *rssi >= MIN_RSSI)
+                        .filter(|(_, rssi, _)| rssi_floor().is_none_or(|floor| *rssi >= floor))
                         .map(|(addr, _, _)| addr.as_str()),
                     &connected_addrs,
                     &peripheral_peer_addresses,
@@ -7683,13 +7875,11 @@ pub async fn spawn_ble_peer_interface(
                         );
                         continue;
                     }
-                    if connected_addrs.len() >= MAX_PEERS {
-                        tracing::debug!(
-                            "BLE mesh (Android): MAX_PEERS ({MAX_PEERS}) reached, skipping"
-                        );
+                    if connected_addrs.len() >= max_peers() {
+                        tracing::debug!("BLE mesh (Android): max_peers reached, skipping");
                         break;
                     }
-                    if *rssi < MIN_RSSI {
+                    if rssi_floor().is_some_and(|floor| *rssi < floor) {
                         continue;
                     }
                     if reconnect_in_backoff(&recently_disc, addr) {
@@ -7883,10 +8073,12 @@ pub async fn spawn_ble_peer_interface(
         }
     });
 
+    let inspection = Some(ble_peer_inspection(&name));
     Ok(InterfaceHandle {
         id,
         owner,
-        packet_capacity: InterfacePacketCapacity::new(500, 500, false),
+        // Room for an IFAC tag on a full 500-byte packet, as serial and KISS.
+        packet_capacity: InterfacePacketCapacity::new(500, 564, false),
         parent_id: None,
         name,
         mode: config.mode,
@@ -7901,10 +8093,69 @@ pub async fn spawn_ble_peer_interface(
         online,
         txb: Some(shared_txb),
         rxb: Some(shared_rxb),
-        inspection: None,
+        inspection,
         tx,
         read_task,
     })
+}
+
+/// `peers` and the `BLEPeerInterface[name]` identity for interface stats.
+fn ble_peer_inspection(name: &str) -> rns_transport::messages::InterfaceInspectionSource {
+    rns_transport::messages::InterfaceInspectionSource::new(|| {
+        rns_transport::messages::InterfaceInspectionSnapshot {
+            peers: Some(PEER_TOTAL.load(Ordering::Relaxed)),
+            ..Default::default()
+        }
+    })
+    .with_identity(rns_transport::messages::InterfaceIdentity::bracketed(
+        "BLEPeerInterface",
+        name,
+    ))
+}
+
+const SUBSCRIBER_CENSUS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Counts the centrals subscribed to our GATT server for the peer total.
+async fn subscriber_census(generation: u64) {
+    while generation_is_current(generation) {
+        report_subscribers(peripheral_subscriber_count().await);
+        tokio::time::sleep(SUBSCRIBER_CENSUS_INTERVAL).await;
+    }
+}
+
+async fn peripheral_subscriber_count() -> usize {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        apple_peripheral::subscribed_central_addresses().len()
+    }
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(|| {
+            android_peripheral::subscribed_addresses_for(RATSPEAK_TX_UUID).len()
+        })
+        .await
+        .unwrap_or(0)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_peripheral::recent_writer_count()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(|| windows_peripheral::subscribers(RATSPEAK_TX_UUID).len())
+            .await
+            .unwrap_or(0)
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
+    {
+        0
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -8593,8 +8844,23 @@ mod tests {
     fn test_ble_peer_config_defaults() {
         let cfg = BlePeerConfig::new("mesh0", vec![0u8; 16]);
         assert_eq!(cfg.name, "mesh0");
-        assert_eq!(cfg.identity_hash.len(), 16);
         assert_eq!(cfg.mode, InterfaceMode::Gateway);
+        assert!(cfg.advertise && cfg.connect);
+        assert_eq!(cfg.max_peers, MAX_PEERS);
+        assert_eq!(cfg.min_rssi, None);
+        assert_eq!(cfg.adapter, None);
+    }
+
+    #[test]
+    fn a_role_the_session_runs_without_reports_nothing() {
+        let health = RadioHealth {
+            central: None,
+            peripheral: Some(RoleRadio::Ready),
+            peers: 0,
+            subscribers: 2,
+        };
+        assert_eq!(health.total(), 2);
+        assert_eq!(peer_state(&health), PeerState::On);
     }
 
     // ── BlePeer struct serialization ──

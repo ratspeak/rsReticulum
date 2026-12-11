@@ -87,7 +87,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev pkg-config
       - name: Build release binaries
-        run: cargo build -p rns-tools -p rns-git --release --bins --locked
+        # Bluetooth on: Linux archives then need libdbus-1 at run time.
+        run: cargo build -p rns-tools -p rns-git --features rns-tools/ble --release --bins --locked
       - name: Stage archive contents
         shell: bash
         run: |

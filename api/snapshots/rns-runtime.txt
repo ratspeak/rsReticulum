@@ -284,6 +284,7 @@ pub enum rns_runtime::interface_factory::InterfaceConfig
 pub rns_runtime::interface_factory::InterfaceConfig::AX25KISS(rns_runtime::interface_factory::AX25KISSInterfaceConfig)
 pub rns_runtime::interface_factory::InterfaceConfig::Auto(rns_runtime::interface_factory::AutoInterfaceConfig)
 pub rns_runtime::interface_factory::InterfaceConfig::Backbone(rns_runtime::interface_factory::BackboneInterfaceConfig)
+pub rns_runtime::interface_factory::InterfaceConfig::BlePeer(rns_runtime::interface_factory::BlePeerInterfaceConfig)
 pub rns_runtime::interface_factory::InterfaceConfig::BleRNode(rns_runtime::interface_factory::BleRNodeInterfaceConfig)
 pub rns_runtime::interface_factory::InterfaceConfig::I2P(rns_runtime::interface_factory::I2PInterfaceConfig)
 pub rns_runtime::interface_factory::InterfaceConfig::KissSerial(rns_runtime::interface_factory::KissSerialConfig)
@@ -348,6 +349,14 @@ pub rns_runtime::interface_factory::BackboneInterfaceConfig::name: alloc::string
 pub rns_runtime::interface_factory::BackboneInterfaceConfig::port: u16
 pub rns_runtime::interface_factory::BackboneInterfaceConfig::prefer_ipv6: bool
 pub rns_runtime::interface_factory::BackboneInterfaceConfig::target_host: core::option::Option<alloc::string::String>
+pub struct rns_runtime::interface_factory::BlePeerInterfaceConfig
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::adapter: core::option::Option<alloc::string::String>
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::advertise: bool
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::connect: bool
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::max_peers: usize
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::min_rssi: core::option::Option<i16>
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::mode: rns_interface::traits::InterfaceMode
+pub rns_runtime::interface_factory::BlePeerInterfaceConfig::name: alloc::string::String
 pub struct rns_runtime::interface_factory::BleRNodeInterfaceConfig
 pub rns_runtime::interface_factory::BleRNodeInterfaceConfig::bandwidth: u32
 pub rns_runtime::interface_factory::BleRNodeInterfaceConfig::coding_rate: u8
@@ -1850,6 +1859,10 @@ pub async fn rns_runtime::reticulum::AnnounceSubscription::recv(&mut self) -> co
 pub fn rns_runtime::reticulum::AnnounceSubscription::resume(&self)
 impl core::ops::drop::Drop for rns_runtime::reticulum::AnnounceSubscription
 pub fn rns_runtime::reticulum::AnnounceSubscription::drop(&mut self)
+#[non_exhaustive] pub struct rns_runtime::reticulum::BlePeerRuntimeOptions
+pub rns_runtime::reticulum::BlePeerRuntimeOptions::event_tx: core::option::Option<tokio::sync::mpsc::bounded::Sender<rns_interface::ble_peer::BlePeerEvent>>
+pub rns_runtime::reticulum::BlePeerRuntimeOptions::foreground_wake: core::option::Option<alloc::sync::Arc<tokio::sync::notify::Notify>>
+pub rns_runtime::reticulum::BlePeerRuntimeOptions::seed_addresses: alloc::vec::Vec<alloc::string::String>
 pub struct rns_runtime::reticulum::BleRnodeRuntimeArgs<'a>
 pub rns_runtime::reticulum::BleRnodeRuntimeArgs::bandwidth: u32
 pub rns_runtime::reticulum::BleRnodeRuntimeArgs::coding_rate: u8
@@ -2104,6 +2117,7 @@ pub async fn rns_runtime::reticulum::init_with_options(core::option::Option<&str
 pub async fn rns_runtime::reticulum::init_with_options_and_rnode_startup_options(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions, rns_interface::rnode::RNodeStartupOptions) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
 pub async fn rns_runtime::reticulum::init_with_policy(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions, rns_interface::rnode::RNodeStartupOptions, rns_runtime::shared_instance::InstancePolicy) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::shared_instance::InstanceStartupError>
 pub async fn rns_runtime::reticulum::init_with_policy_holding(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions, rns_interface::rnode::RNodeStartupOptions, rns_runtime::shared_instance::InstancePolicy, &[alloc::string::String]) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::shared_instance::InstanceStartupError>
+pub fn rns_runtime::reticulum::set_ble_peer_runtime_options(rns_runtime::reticulum::BlePeerRuntimeOptions)
 pub fn rns_runtime::reticulum::shared_instance_rpc_socket_path(&str, &std::path::Path) -> alloc::string::String
 pub async fn rns_runtime::reticulum::spawn_auto_interface_runtime(&rns_runtime::reticulum::ReticulumHandle, &str, &str, u16, u16) -> core::result::Result<u64, alloc::string::String>
 pub async fn rns_runtime::reticulum::spawn_auto_interface_runtime_with_config(&rns_runtime::reticulum::ReticulumHandle, rns_interface::auto::AutoInterfaceConfig) -> core::result::Result<u64, alloc::string::String>

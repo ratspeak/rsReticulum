@@ -1354,6 +1354,11 @@ fn build_native_rnode_init_sequence(config: &BleRNodeConfig) -> Vec<u8> {
 }
 
 pub(crate) async fn get_adapter() -> Result<Adapter, InterfaceError> {
+    get_named_adapter(None).await
+}
+
+/// The adapter called `name` (Linux, e.g. `hci1`), or the default pick.
+pub(crate) async fn get_named_adapter(name: Option<&str>) -> Result<Adapter, InterfaceError> {
     // btleplug's Android global_adapter() panics without init; under
     // panic=abort that kills the app. Fail loudly so the UI can prompt.
     #[cfg(target_os = "android")]
@@ -1365,7 +1370,7 @@ pub(crate) async fn get_adapter() -> Result<Adapter, InterfaceError> {
 
     let manager = shared_manager().await?;
     let adapters = bounded_ble_operation("adapter enumeration", manager.adapters()).await?;
-    pick_adapter(adapters)
+    pick_adapter(adapters, name)
         .await
         .ok_or_else(|| InterfaceError::SendFailed("No BLE adapter found".into()))
 }
@@ -1389,7 +1394,7 @@ async fn shared_manager() -> Result<Manager, InterfaceError> {
 /// the lowest name, so both roles use one radio. An adapter whose name can't
 /// be read (BlueZ omits `Modalias` on some controllers) is kept as a last
 /// resort rather than dropped. Elsewhere there is one adapter.
-async fn pick_adapter(adapters: Vec<Adapter>) -> Option<Adapter> {
+async fn pick_adapter(adapters: Vec<Adapter>, wanted: Option<&str>) -> Option<Adapter> {
     #[cfg(target_os = "linux")]
     {
         let mut named = Vec::with_capacity(adapters.len());
@@ -1402,11 +1407,15 @@ async fn pick_adapter(adapters: Vec<Adapter>) -> Option<Adapter> {
             named.push((name, adapter));
         }
         let names: Vec<Option<&str>> = named.iter().map(|(name, _)| name.as_deref()).collect();
-        let index = preferred_adapter_index(&names)?;
+        let index = match wanted {
+            Some(wanted) => names.iter().position(|name| *name == Some(wanted))?,
+            None => preferred_adapter_index(&names)?,
+        };
         Some(named.swap_remove(index).1)
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = wanted;
         adapters.into_iter().next()
     }
 }

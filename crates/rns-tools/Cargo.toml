@@ -13,6 +13,8 @@ default = ["rnodeconf-firmware"]
 hardware = ["dep:rns-ratkey"]
 # Firmware download and archive reading for rnodeconf-rs -u / -f.
 rnodeconf-firmware = ["dep:ureq", "dep:zip"]
+# Bluetooth: BLEPeerInterface and ble:// RNode ports. Linux needs libdbus-1.
+ble = ["rns-runtime/ble", "rns-interface/ble"]
 
 [dependencies]
 rns-runtime = { workspace = true, features = ["serial"] }

@@ -5541,6 +5541,8 @@ fn interface_kind_for_config(config: &interface_factory::InterfaceConfig) -> Int
         interface_factory::InterfaceConfig::RNodeMulti(_) => InterfaceKind::RNodeMulti,
         #[cfg(feature = "ble")]
         interface_factory::InterfaceConfig::BleRNode(_) => InterfaceKind::BleRNode,
+        #[cfg(feature = "ble")]
+        interface_factory::InterfaceConfig::BlePeer(_) => InterfaceKind::BlePeer,
         _ => InterfaceKind::Standard,
     }
 }
@@ -6707,6 +6709,12 @@ async fn prepare_interface_with_post_init(
     entry.announces_to_internal = post_init.announces_to_internal;
     entry.gravity = post_init.gravity.unwrap_or(0);
     entry.shared_medium = post_init.shared_medium;
+    // Bluetooth peers can't hear each other, so transport relays announces
+    // back out to reach the rest (as spawn_ble_peer_runtime registers it).
+    #[cfg(feature = "ble")]
+    if kind == InterfaceKind::BlePeer {
+        entry.multipoint = true;
+    }
     // Reticulum.py sets it on the configured interface, not on an RNodeMulti
     // subinterface or an I2P peer.
     entry.hop_limiter = post_init
@@ -7623,6 +7631,8 @@ fn interface_config_name(iface_config: &interface_factory::InterfaceConfig) -> &
         interface_factory::InterfaceConfig::Backbone(c) => &c.name,
         #[cfg(feature = "ble")]
         interface_factory::InterfaceConfig::BleRNode(c) => &c.name,
+        #[cfg(feature = "ble")]
+        interface_factory::InterfaceConfig::BlePeer(c) => &c.name,
     }
 }
 
@@ -7658,6 +7668,8 @@ fn interface_config_mode_mut(
         interface_factory::InterfaceConfig::Backbone(c) => &mut c.mode,
         #[cfg(feature = "ble")]
         interface_factory::InterfaceConfig::BleRNode(c) => &mut c.mode,
+        #[cfg(feature = "ble")]
+        interface_factory::InterfaceConfig::BlePeer(c) => &mut c.mode,
     }
 }
 
@@ -10463,6 +10475,42 @@ pub async fn spawn_auto_interface_runtime(
     spawn_auto_interface_runtime_with_config(handle, config).await
 }
 
+/// What an embedder hands a configured `BLEPeerInterface`: its event sender,
+/// the addresses to reconnect first, and a wake for coming to the foreground.
+/// `rnsd-rs` leaves it empty; events are then logged.
+#[cfg(feature = "ble")]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct BlePeerRuntimeOptions {
+    pub event_tx: Option<tokio::sync::mpsc::Sender<rns_interface::ble_peer::BlePeerEvent>>,
+    pub seed_addresses: Vec<String>,
+    pub foreground_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
+}
+
+#[cfg(feature = "ble")]
+fn ble_peer_options_slot() -> &'static std::sync::Mutex<BlePeerRuntimeOptions> {
+    static OPTIONS: std::sync::OnceLock<std::sync::Mutex<BlePeerRuntimeOptions>> =
+        std::sync::OnceLock::new();
+    OPTIONS.get_or_init(Default::default)
+}
+
+/// Set before `init` for a configured `BLEPeerInterface`. Bluetooth Peer runs
+/// one session per process, so the options are process-wide too.
+#[cfg(feature = "ble")]
+pub fn set_ble_peer_runtime_options(options: BlePeerRuntimeOptions) {
+    *ble_peer_options_slot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = options;
+}
+
+#[cfg(feature = "ble")]
+fn configured_ble_peer_options() -> BlePeerRuntimeOptions {
+    ble_peer_options_slot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Spawn BLE Peer using the process-wide driver, which runs one session per
 /// process: a second spawn while one runs is refused. `Some(event_tx)`
 /// replaces the event dispatcher once the session is claimed; `None` leaves
@@ -11295,6 +11343,32 @@ async fn spawn_configured_interface_driver(
             .map(|spawned| vec![spawned.into()])
             .map_err(|e| format!("BLE RNode: {e}"))
         }
+        #[cfg(feature = "ble")]
+        interface_factory::InterfaceConfig::BlePeer(c) => {
+            #[allow(deprecated)]
+            let mut config = rns_interface::ble_peer::BlePeerConfig::new(&c.name, Vec::new());
+            config.mode = c.mode;
+            config.advertise = c.advertise;
+            config.connect = c.connect;
+            config.max_peers = c.max_peers;
+            config.min_rssi = c.min_rssi;
+            config.adapter = c.adapter.clone();
+            let options = configured_ble_peer_options();
+            rns_interface::ble_peer::spawn_ble_peer_interface(
+                config,
+                id,
+                transport_tx,
+                is_foreground,
+                options
+                    .foreground_wake
+                    .unwrap_or_else(|| Arc::new(tokio::sync::Notify::new())),
+                options.seed_addresses,
+                options.event_tx,
+            )
+            .await
+            .map(|h| vec![h.into()])
+            .map_err(|e| format!("Bluetooth Peer: {e}"))
+        }
         interface_factory::InterfaceConfig::Backbone(c) => {
             // `target_host` selects client mode; otherwise listen.
             if let Some(host) = c.target_host.as_deref() {
@@ -11546,8 +11620,40 @@ fn synthesize_interfaces(
     for (name, section) in config.subsections("interfaces") {
         match interface_factory::synthesize_interface(name, section) {
             Ok(iface) => {
+                if let Some(first) = second_ble_peer(&interfaces, &iface) {
+                    let error = format!(
+                        "only one BLEPeerInterface runs per process; \"{first}\" is already enabled"
+                    );
+                    match failures.as_deref_mut() {
+                        Some(failures) => {
+                            tracing::warn!("interface {name}: {error}");
+                            failures.push((name.to_string(), error));
+                            continue;
+                        }
+                        None => {
+                            return Err(ReticulumError::Interface(format!(
+                                "The interface \"{name}\" could not be created: {error}"
+                            )));
+                        }
+                    }
+                }
                 tracing::debug!("configured interface: {name}");
                 interfaces.push(iface);
+            }
+            // Enabled but this build can't run it (a missing feature or
+            // platform): a failure, not a quiet skip.
+            Err(interface_factory::InterfaceFactoryError::Disabled(reason))
+                if section.interface_enabled() =>
+            {
+                tracing::error!("interface {name} can't start: {reason}");
+                match failures.as_deref_mut() {
+                    Some(failures) => failures.push((name.to_string(), reason)),
+                    None => {
+                        return Err(ReticulumError::Interface(format!(
+                            "The interface \"{name}\" could not be created: {reason}"
+                        )));
+                    }
+                }
             }
             Err(interface_factory::InterfaceFactoryError::Disabled(_)) => {
                 tracing::debug!("interface {name} is disabled");
@@ -11570,6 +11676,22 @@ fn synthesize_interfaces(
     }
 
     Ok(interfaces)
+}
+
+/// The name of an earlier enabled Bluetooth Peer section when `next` is one too.
+fn second_ble_peer(
+    earlier: &[interface_factory::InterfaceConfig],
+    next: &interface_factory::InterfaceConfig,
+) -> Option<String> {
+    #[cfg(feature = "ble")]
+    if matches!(next, interface_factory::InterfaceConfig::BlePeer(_)) {
+        return earlier.iter().find_map(|config| match config {
+            interface_factory::InterfaceConfig::BlePeer(c) => Some(c.name.clone()),
+            _ => None,
+        });
+    }
+    let _ = (earlier, next);
+    None
 }
 
 async fn run_jobs(
@@ -15975,6 +16097,49 @@ loglevel = 7
             .unwrap();
         actor.await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "ble")]
+    #[test]
+    fn one_enabled_ble_peer_section_per_process() {
+        let two = "[interfaces]\n[[A]]\ntype = BLEPeerInterface\nenabled = yes\n[[B]]\ntype = BLEPeerInterface\nenabled = yes\n";
+        let config = Config::parse(two).unwrap();
+        assert!(synthesize_interfaces(&config, None).is_err());
+        let mut failures = Vec::new();
+        let interfaces = synthesize_interfaces(&config, Some(&mut failures)).unwrap();
+        assert_eq!(interfaces.len(), 1);
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].1.contains("\"A\""), "{failures:?}");
+
+        let one_off = two.replace(
+            "[[B]]\ntype = BLEPeerInterface\nenabled = yes",
+            "[[B]]\ntype = BLEPeerInterface\nenabled = no",
+        );
+        let config = Config::parse(&one_off).unwrap();
+        assert_eq!(synthesize_interfaces(&config, None).unwrap().len(), 1);
+    }
+
+    #[cfg(not(feature = "ble"))]
+    #[test]
+    fn an_enabled_interface_this_build_cannot_run_is_a_failure() {
+        let config = Config::parse(
+            "[interfaces]\n[[Bluetooth Peer]]\ntype = BLEPeerInterface\nenabled = yes\n",
+        )
+        .unwrap();
+        assert!(synthesize_interfaces(&config, None).is_err());
+        let mut failures = Vec::new();
+        assert!(
+            synthesize_interfaces(&config, Some(&mut failures))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(failures[0].1.contains("'ble' feature"), "{failures:?}");
+
+        let config = Config::parse(
+            "[interfaces]\n[[Bluetooth Peer]]\ntype = BLEPeerInterface\nenabled = no\n",
+        )
+        .unwrap();
+        assert!(synthesize_interfaces(&config, None).unwrap().is_empty());
     }
 
     #[test]

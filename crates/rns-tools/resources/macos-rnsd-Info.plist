@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.ratspeak.rnsd-rs</string>
+    <key>CFBundleName</key><string>rnsd-rs</string>
+    <key>CFBundleExecutable</key><string>rnsd-rs</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>rnsd-rs uses Bluetooth for the Bluetooth interfaces in its configuration.</string>
+</dict></plist>

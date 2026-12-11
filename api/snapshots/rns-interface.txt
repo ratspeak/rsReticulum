@@ -318,7 +318,12 @@ pub rns_interface::ble_peer::BlePeer::identity_hash: alloc::string::String
 pub rns_interface::ble_peer::BlePeer::protocol: rns_interface::ble_peer::PeerProtocol
 pub rns_interface::ble_peer::BlePeer::rssi: i16
 pub struct rns_interface::ble_peer::BlePeerConfig
+pub rns_interface::ble_peer::BlePeerConfig::adapter: core::option::Option<alloc::string::String>
+pub rns_interface::ble_peer::BlePeerConfig::advertise: bool
+pub rns_interface::ble_peer::BlePeerConfig::connect: bool
 pub rns_interface::ble_peer::BlePeerConfig::identity_hash: alloc::vec::Vec<u8>
+pub rns_interface::ble_peer::BlePeerConfig::max_peers: usize
+pub rns_interface::ble_peer::BlePeerConfig::min_rssi: core::option::Option<i16>
 pub rns_interface::ble_peer::BlePeerConfig::mode: rns_interface::traits::InterfaceMode
 pub rns_interface::ble_peer::BlePeerConfig::name: alloc::string::String
 impl rns_interface::ble_peer::BlePeerConfig
@@ -634,6 +639,9 @@ pub fn rns_interface::local::socket_path_for(&str) -> alloc::string::String
 pub async fn rns_interface::local::spawn_local_client(rns_interface::local::LocalClientConfig, rns_interface::traits::InterfaceId, tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>) -> core::result::Result<rns_interface::traits::InterfaceHandle, rns_interface::traits::InterfaceError>
 pub async fn rns_interface::local::spawn_local_server(rns_interface::local::LocalServerConfig, rns_interface::traits::InterfaceId, alloc::sync::Arc<core::sync::atomic::AtomicU64>, tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, tokio::sync::mpsc::bounded::Sender<rns_interface::traits::InterfaceHandle>) -> core::result::Result<rns_interface::traits::InterfaceHandle, rns_interface::traits::InterfaceError>
 pub fn rns_interface::local::tcp_socket_path(u16) -> alloc::string::String
+pub mod rns_interface::main_thread
+pub fn rns_interface::main_thread::on_main_queue(impl core::ops::function::FnOnce() + core::marker::Send + 'static)
+pub fn rns_interface::main_thread::run_beside_main_loop<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> T + core::marker::Send + 'static) -> core::io::error::Result<T>
 pub mod rns_interface::pipe
 pub struct rns_interface::pipe::PipeInterfaceConfig
 pub rns_interface::pipe::PipeInterfaceConfig::command: alloc::string::String

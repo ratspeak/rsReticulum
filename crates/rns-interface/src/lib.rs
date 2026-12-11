@@ -36,6 +36,7 @@ pub mod kiss;
 #[cfg(feature = "serial")]
 pub mod kiss_iface;
 pub mod local;
+pub mod main_thread;
 pub mod pipe;
 pub mod rnode;
 pub mod rnode_admin;

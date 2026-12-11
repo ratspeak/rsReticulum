@@ -1740,6 +1740,10 @@
       "rustVersion": "1.89",
       "edition": "2024",
       "features": {
+        "ble": [
+          "rns-interface/ble",
+          "rns-runtime/ble"
+        ],
         "default": [
           "rnodeconf-firmware"
         ],

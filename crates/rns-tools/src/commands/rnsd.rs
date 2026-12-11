@@ -12,8 +12,9 @@ use tracing_subscriber::fmt::MakeWriter;
 use rns_tools::{RETICULUM_COMPAT_VERSION, RS_RETICULUM_VERSION};
 const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 // Upstream `rnsd --exampleconfig` output, including print()'s trailing newline,
-// with one deliberate change: upstream shows `hop_limiter` under `[reticulum]`,
-// where neither Python nor rsReticulum reads it, so it sits in `[filter]` here.
+// with two deliberate changes: upstream shows `hop_limiter` under `[reticulum]`,
+// where neither Python nor rsReticulum reads it, so it sits in `[filter]` here;
+// and a commented `BLEPeerInterface`, which upstream does not have, ends it.
 const RNSD_EXAMPLE_CONFIG: &str = r#"# This is an example Reticulum config file.
 # You should probably edit it to include any additional,
 # interfaces and settings you might need.
@@ -619,6 +620,30 @@ loglevel = 4
     slottime = 20
 
 
+  # rsReticulum only: a Bluetooth mesh with nearby
+  # Ratspeak devices, needs a build with the `ble`
+  # feature. Peers learn each other's identities
+  # from signed announces. One per process.
+
+  # [[Bluetooth Peer]]
+  #   type = BLEPeerInterface
+  #   enabled = yes
+  #   mode = gateway
+  #
+  #   Run the GATT server and advertise.
+  #   advertise = yes
+  #
+  #   Scan for peers and connect out.
+  #   connect = yes
+  #   max_peers = 7
+  #
+  #   Ignore peers heard weaker than this (dBm).
+  #   min_rssi = -85
+  #
+  #   Linux only: the adapter to use.
+  #   adapter = hci0
+
+
 "#;
 
 /// Rust-only spelling the 1.3 and 1.4 releases accepted, kept for existing
@@ -665,8 +690,7 @@ struct Args {
     version: bool,
 }
 
-#[tokio::main]
-pub(crate) async fn main() {
+pub(crate) fn main() {
     let args = Args::parse();
 
     if args.version {
@@ -692,6 +716,24 @@ pub(crate) async fn main() {
         return;
     }
 
+    // CoreBluetooth calls back on the main run loop, so on macOS the daemon
+    // runs beside it; elsewhere this is just a thread.
+    let ran = rns_interface::main_thread::run_beside_main_loop(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(run(args, config_dir)))
+    });
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) | Err(e) => {
+            eprintln!("rnsd-rs: failed to start: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run(args: Args, config_dir: PathBuf) {
     let level = effective_loglevel(&config_dir, args.verbose, args.quiet, args.service);
     let log_timestamps = rns_tools::config_log_timestamps(&config_dir);
 
@@ -1138,6 +1180,25 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn example_bluetooth_peer_parses_once_uncommented() {
+        let start = RNSD_EXAMPLE_CONFIG.find("  # [[Bluetooth Peer]]").unwrap();
+        let section: String = RNSD_EXAMPLE_CONFIG[start..]
+            .lines()
+            .take_while(|line| !line.starts_with('"'))
+            .filter_map(|line| {
+                let setting = line.trim_start().trim_start_matches('#').trim();
+                (setting.contains('=') || setting.starts_with("[[")).then(|| format!("{setting}\n"))
+            })
+            .collect();
+        let config =
+            rns_runtime::config::Config::parse(&format!("[interfaces]\n{section}")).unwrap();
+        let (name, section) = config.subsections("interfaces").into_iter().next().unwrap();
+        assert_eq!(name, "Bluetooth Peer");
+        assert_eq!(section.get("type"), Some("BLEPeerInterface"));
+        assert_eq!(section.get("adapter"), Some("hci0"));
     }
 
     #[test]

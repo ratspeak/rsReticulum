@@ -78,8 +78,8 @@
       "tier": "candidate-stable",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-interface.txt",
-      "itemCount": 1587,
-      "sha256": "497756392686974a0b53f8f8df119907ae43c2938c1c3a53ec0b0460e3363117"
+      "itemCount": 1595,
+      "sha256": "b70ec3e8c2259f3cde5443087cba16d673efcffa011e0dc7e06524bb95225493"
     },
     {
       "name": "rns-runtime",
@@ -87,8 +87,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-runtime.txt",
-      "itemCount": 2520,
-      "sha256": "c28c4d1d7793a243b0b16218ecb1ea289a35c88a220fa57f3203ebea4c0920ae"
+      "itemCount": 2534,
+      "sha256": "1900dd52ff745f8c46b467516f701dc8dca374077d038a80b49785ca70097ba8"
     },
     {
       "name": "rns-tools",

@@ -46,6 +46,28 @@ pub enum InterfaceConfig {
     Backbone(BackboneInterfaceConfig),
     #[cfg(feature = "ble")]
     BleRNode(BleRNodeInterfaceConfig),
+    #[cfg(feature = "ble")]
+    BlePeer(BlePeerInterfaceConfig),
+}
+
+/// Bluetooth Peer mesh (`BLEPeerInterface`). One per process.
+#[cfg(feature = "ble")]
+#[derive(Debug, Clone)]
+pub struct BlePeerInterfaceConfig {
+    pub name: String,
+    /// Gateway unless the section sets a mode.
+    pub mode: InterfaceMode,
+    /// Run the GATT server and advertise. Parser default: yes.
+    pub advertise: bool,
+    /// Scan for peers and connect out. Parser default: yes.
+    pub connect: bool,
+    /// Most outgoing links, at least 1. Parser default: 7.
+    pub max_peers: usize,
+    /// Ignore peers heard weaker than this (dBm, -127..=0). Unset keeps the
+    /// platform default.
+    pub min_rssi: Option<i16>,
+    /// Linux adapter name such as `hci1`.
+    pub adapter: Option<String>,
 }
 
 #[cfg(feature = "serial")]
@@ -702,7 +724,7 @@ pub fn synthesize_interface(
                 #[cfg(not(feature = "ble"))]
                 {
                     return Err(InterfaceFactoryError::Disabled(format!(
-                        "RNodeInterface '{name}' has ble:// port but 'ble' feature is not enabled"
+                        "RNodeInterface '{name}' has a ble:// port and needs the 'ble' feature, which this build lacks"
                     )));
                 }
             }
@@ -751,6 +773,12 @@ pub fn synthesize_interface(
         "BackboneInterface" | "BackboneClientInterface" => {
             synthesize_backbone(name, section, mode, iface_type == "BackboneClientInterface")
         }
+        #[cfg(feature = "ble")]
+        "BLEPeerInterface" => synthesize_ble_peer(name, section),
+        #[cfg(not(feature = "ble"))]
+        "BLEPeerInterface" => Err(InterfaceFactoryError::Disabled(format!(
+            "BLEPeerInterface '{name}' needs the 'ble' feature, which this build lacks"
+        ))),
         other => Err(InterfaceFactoryError::UnknownType(other.to_string())),
     }
 }
@@ -1540,6 +1568,70 @@ fn synthesize_ble_rnode(
     }))
 }
 
+#[cfg(feature = "ble")]
+fn synthesize_ble_peer(
+    name: &str,
+    section: &ConfigSection,
+) -> Result<InterfaceConfig, InterfaceFactoryError> {
+    let invalid = |field: &str, message: &str| InterfaceFactoryError::InvalidValue {
+        field: format!("{name}.{field}"),
+        message: message.to_string(),
+    };
+    // Gateway unless set: a transport node then answers path requests for
+    // its Bluetooth peers. synthesize_interface's own default is Full.
+    let mode = if section.has("interface_mode") || section.has("mode") {
+        section
+            .get("interface_mode")
+            .or_else(|| section.get("mode"))
+            .and_then(parse_interface_mode)
+            .unwrap_or(InterfaceMode::Full)
+    } else {
+        InterfaceMode::Gateway
+    };
+    let advertise = parse_bool_strict(name, "advertise", section, true)?;
+    let connect = parse_bool_strict(name, "connect", section, true)?;
+    if !advertise && !connect {
+        return Err(invalid(
+            "connect",
+            "advertise and connect are both off, so the interface would do nothing",
+        ));
+    }
+    let max_peers = if section.has("max_peers") {
+        section
+            .get_int("max_peers")
+            .filter(|peers| (1..=64).contains(peers))
+            .ok_or_else(|| invalid("max_peers", "expected a whole number from 1 to 64"))?
+            as usize
+    } else {
+        rns_interface::ble_peer::MAX_PEERS
+    };
+    let min_rssi = if section.has("min_rssi") {
+        Some(
+            section
+                .get_int("min_rssi")
+                .filter(|rssi| (-127..=0).contains(rssi))
+                .ok_or_else(|| invalid("min_rssi", "expected a whole number from -127 to 0"))?
+                as i16,
+        )
+    } else {
+        None
+    };
+    let adapter = match section.get("adapter").map(str::trim) {
+        None => None,
+        Some("") => return Err(invalid("adapter", "expected an adapter name such as hci0")),
+        Some(adapter) => Some(adapter.to_string()),
+    };
+    Ok(InterfaceConfig::BlePeer(BlePeerInterfaceConfig {
+        name: name.to_string(),
+        mode,
+        advertise,
+        connect,
+        max_peers,
+        min_rssi,
+        adapter,
+    }))
+}
+
 fn synthesize_local(
     name: &str,
     section: &ConfigSection,
@@ -2143,6 +2235,9 @@ impl InterfacePostInit {
                         | "RNodeMultiInterface"
                         | "UDPInterface"
                         | "PipeInterface"
+                        // Peers can't hear each other: announces go back out
+                        // to reach the rest.
+                        | "BLEPeerInterface"
                 )
             ),
             ingress_overrides,
@@ -2203,7 +2298,7 @@ pub fn default_ifac_size_for(config: &InterfaceConfig) -> usize {
         InterfaceConfig::RNode(_) => 8,
         InterfaceConfig::Local(_) | InterfaceConfig::Pipe(_) => 8,
         #[cfg(feature = "ble")]
-        InterfaceConfig::BleRNode(_) => 8,
+        InterfaceConfig::BleRNode(_) | InterfaceConfig::BlePeer(_) => 8,
     }
 }
 
@@ -2235,6 +2330,86 @@ mod tests {
             let post_init = InterfacePostInit::try_from_section(&section).unwrap();
             assert_eq!(post_init.shared_medium, shared, "{kind}");
         }
+    }
+
+    #[cfg(feature = "ble")]
+    fn ble_peer(keys: &[(&str, &str)]) -> Result<BlePeerInterfaceConfig, InterfaceFactoryError> {
+        let mut section = ConfigSection::new();
+        section.set("type", "BLEPeerInterface");
+        section.set("enabled", "yes");
+        for (key, value) in keys {
+            section.set(key, value);
+        }
+        match synthesize_interface("Bluetooth Peer", &section)? {
+            InterfaceConfig::BlePeer(config) => Ok(config),
+            other => panic!("not a Bluetooth Peer config: {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "ble")]
+    #[test]
+    fn ble_peer_defaults_to_gateway_and_both_roles() {
+        let config = ble_peer(&[]).unwrap();
+        assert_eq!(config.mode, InterfaceMode::Gateway);
+        assert!(config.advertise && config.connect);
+        assert_eq!(config.max_peers, rns_interface::ble_peer::MAX_PEERS);
+        assert_eq!(config.min_rssi, None);
+        assert_eq!(config.adapter, None);
+
+        let config = ble_peer(&[
+            ("mode", "full"),
+            ("advertise", "no"),
+            ("max_peers", "3"),
+            ("min_rssi", "-90"),
+            ("adapter", "hci1"),
+        ])
+        .unwrap();
+        assert_eq!(config.mode, InterfaceMode::Full);
+        assert!(!config.advertise && config.connect);
+        assert_eq!(config.max_peers, 3);
+        assert_eq!(config.min_rssi, Some(-90));
+        assert_eq!(config.adapter.as_deref(), Some("hci1"));
+        assert_eq!(
+            ble_peer(&[("interface_mode", "access_point")])
+                .unwrap()
+                .mode,
+            InterfaceMode::AccessPoint
+        );
+    }
+
+    #[cfg(feature = "ble")]
+    #[test]
+    fn ble_peer_refuses_settings_it_cannot_run() {
+        for keys in [
+            &[("advertise", "no"), ("connect", "no")][..],
+            &[("advertise", "maybe")],
+            &[("connect", "2")],
+            &[("max_peers", "0")],
+            &[("max_peers", "many")],
+            &[("min_rssi", "-128")],
+            &[("min_rssi", "5")],
+            &[("min_rssi", "-80.5")],
+            &[("adapter", " ")],
+        ] {
+            assert!(
+                matches!(
+                    ble_peer(keys),
+                    Err(InterfaceFactoryError::InvalidValue { .. })
+                ),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ble_peer_shares_its_medium() {
+        let mut section = ConfigSection::new();
+        section.set("type", "BLEPeerInterface");
+        assert!(
+            InterfacePostInit::try_from_section(&section)
+                .unwrap()
+                .shared_medium
+        );
     }
 
     #[cfg(feature = "serial")]
