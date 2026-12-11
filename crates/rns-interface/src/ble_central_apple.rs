@@ -612,6 +612,20 @@ fn get_delegate_class() -> &'static AnyClass {
                 address = %address,
                 "Apple BLE Central: didConnectPeripheral"
             );
+            if !crate::ble_central_apple_connect::connect_awaited(&address) {
+                // Its connect was abandoned (the session stopped): a link
+                // nobody owns would block every later connect to the device.
+                tracing::info!(
+                    target: "ble_trace",
+                    step = "central.orphan_connect_cancelled",
+                    address = %address,
+                    "Apple BLE Central: cancelling a connection nobody is waiting for"
+                );
+                let _ = crate::apple_objc::catch_objc("cancel orphan connection", || unsafe {
+                    let _: () = msg_send![_central, cancelPeripheralConnection: peripheral];
+                });
+                return;
+            }
             crate::ble_central_apple_connect::on_did_connect(&address);
         }
 

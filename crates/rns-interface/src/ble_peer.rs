@@ -1960,6 +1960,11 @@ mod apple_peripheral {
     /// it, so a manager from an earlier session can't touch this one's state.
     static CURRENT_DELEGATE: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+    /// The process's one peripheral manager's delegate. macOS reports a second
+    /// CBPeripheralManager in a process as Unsupported, so the first is kept
+    /// and reused by every session.
+    static PERSISTENT_DELEGATE: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
     static CURRENT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     fn is_current_delegate(this: *mut AnyObject) -> bool {
@@ -3060,6 +3065,36 @@ mod apple_peripheral {
 
         let (signal_tx, signal_rx) = std::sync::mpsc::channel::<()>();
 
+        let existing = SendPtr(manager_ptr_slot().lock_unpoisoned().0);
+        if !existing.0.is_null() {
+            let delegate = PERSISTENT_DELEGATE.load(std::sync::atomic::Ordering::SeqCst);
+            CURRENT_GENERATION.store(generation, std::sync::atomic::Ordering::SeqCst);
+            CURRENT_DELEGATE.store(delegate, std::sync::atomic::Ordering::SeqCst);
+            {
+                let mut pending = pending_notify_queue().lock_unpoisoned();
+                pending.queues.clear();
+                pending.schedule.clear();
+                pending.accepting = true;
+            }
+            *powered_on_tx().lock_unpoisoned() = Some((delegate, signal_tx));
+            std::thread::spawn(move || unsafe {
+                let mgr = existing;
+                let state: i64 = msg_send![mgr.0, state];
+                if state == 5 {
+                    // Already on: no state callback will come.
+                    powered_on_tx().lock_unpoisoned().take();
+                    apply_event(crate::ble_peer_lifecycle::LifecycleEvent::PlatformReady);
+                } else if let Err(e) = signal_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                    tracing::error!("iOS BLE Peripheral: timed out waiting for PoweredOn: {e}");
+                    *pending_advertise().lock_unpoisoned() = None;
+                    return;
+                }
+                tracing::info!("iOS BLE Peripheral: reusing the process's manager");
+                finish_start(mgr.0, generation);
+            });
+            return Ok(());
+        }
+
         // Dedicated thread (detached): sidesteps Send issues with raw ObjC
         // pointers, and keeps register_services_and_advertise off the main
         // queue (objc2's debug class-verify panics when msg_send runs from
@@ -3128,6 +3163,7 @@ mod apple_peripheral {
                 teardown_raw_manager(mgr_raw);
                 return;
             }
+            PERSISTENT_DELEGATE.store(delegate_raw as usize, std::sync::atomic::Ordering::SeqCst);
             tracing::info!("iOS BLE Peripheral: manager created, waiting for PoweredOn");
 
             // 10s safety net; CB normally reports state within ~100ms.
@@ -3143,44 +3179,49 @@ mod apple_peripheral {
                 }
             }
 
-            // On subsequent Bluetooth-cycled PoweredOn firings there will
-            // be nothing to do.
-            let pending = pending_advertise().lock_unpoisoned().take();
-            let Some(pending) = pending else {
-                tracing::info!("iOS BLE Peripheral: pending was already taken, skipping");
-                return;
-            };
-            if !generation_is_current(generation) || !current_manager(mgr_raw) {
-                return;
-            }
-
-            let restored = restored_slot().lock_unpoisoned().take();
-            match crate::apple_objc::catch_objc("register services and advertise", || {
-                match restored {
-                    Some(restored) if restored.current_schema => {
-                        adopt_restored(mgr_raw, restored);
-                        Ok(())
-                    }
-                    stale => {
-                        if stale.is_some() {
-                            // An older schema (e.g. a pre-1.5.3 Columba service).
-                            let _: () = msg_send![mgr_raw, removeAllServices];
-                        }
-                        drop(stale);
-                        register_services_and_advertise(mgr_raw, &pending.identity_hash)
-                    }
-                }
-            })
-            .and_then(|done| done)
-            {
-                Ok(()) => tracing::info!(
-                    "iOS BLE Peripheral: powered on, registering services + advertising"
-                ),
-                Err(e) => tracing::error!("iOS BLE Peripheral: register+advertise failed: {e}"),
-            }
+            finish_start(mgr_raw, generation);
         });
 
         Ok(())
+    }
+
+    /// After PoweredOn: adopt what iOS restored, or register and advertise.
+    unsafe fn finish_start(mgr_raw: *mut AnyObject, generation: u64) {
+        // On subsequent Bluetooth-cycled PoweredOn firings there will
+        // be nothing to do.
+        let pending = pending_advertise().lock_unpoisoned().take();
+        let Some(pending) = pending else {
+            tracing::info!("iOS BLE Peripheral: pending was already taken, skipping");
+            return;
+        };
+        if !generation_is_current(generation) || !current_manager(mgr_raw) {
+            return;
+        }
+
+        let restored = restored_slot().lock_unpoisoned().take();
+        match crate::apple_objc::catch_objc("register services and advertise", || unsafe {
+            match restored {
+                Some(restored) if restored.current_schema => {
+                    adopt_restored(mgr_raw, restored);
+                    Ok(())
+                }
+                stale => {
+                    if stale.is_some() {
+                        // An older schema (e.g. a pre-1.5.3 Columba service).
+                        let _: () = msg_send![mgr_raw, removeAllServices];
+                    }
+                    drop(stale);
+                    register_services_and_advertise(mgr_raw, &pending.identity_hash)
+                }
+            }
+        })
+        .and_then(|done| done)
+        {
+            Ok(()) => {
+                tracing::info!("iOS BLE Peripheral: powered on, registering services + advertising")
+            }
+            Err(e) => tracing::error!("iOS BLE Peripheral: register+advertise failed: {e}"),
+        }
     }
 
     /// Take over a service iOS restored: register its TX characteristic,
@@ -3332,11 +3373,10 @@ mod apple_peripheral {
     }
 
     /// Stop advertising (polling `isAdvertising` until the radio confirms),
-    /// remove services, release retained state, detach the delegate, and
-    /// null the manager — whenever a manager exists, whatever the lifecycle
-    /// says (a start that failed or never got PoweredOn still left one). The
-    /// "fast path" of stopAdvertising + removeAllServices alone leaves
-    /// CoreBluetooth dirty for the next enable.
+    /// remove services and release retained state, whatever the lifecycle
+    /// says. The manager and its delegate stay for the next session: macOS
+    /// reports any later CBPeripheralManager in the process as Unsupported.
+    /// Callbacks are ignored until a session starts again.
     pub async fn stop_advertising() -> Result<(), String> {
         // Callbacks from this session's manager are ignored from here on.
         CURRENT_DELEGATE.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -3388,10 +3428,14 @@ mod apple_peripheral {
                     );
                 }
             }
-            // Null the slot first so notify and callbacks see no manager.
-            *manager_ptr_slot().lock_unpoisoned() = SendPtr(std::ptr::null_mut());
+            // The manager stays for the next session; a new one would be
+            // Unsupported on macOS.
+            let _ = crate::apple_objc::catch_objc("remove peripheral services", || unsafe {
+                autoreleasepool(|_| {
+                    let _: () = msg_send![mgr_send.0, removeAllServices];
+                })
+            });
             clear_session_state();
-            unsafe { teardown_raw_manager(mgr_send.0) };
         } else {
             clear_session_state();
         }

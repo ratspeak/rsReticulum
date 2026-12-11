@@ -159,6 +159,65 @@ impl Drop for ConnectedPeer {
 
 /// connect → discoverServices → discoverCharacteristics → setNotifyValue,
 /// gated on each step's delegate callback. Tears down partial state on Err.
+fn teardown_partial(
+    address: &str,
+    manager: *mut AnyObject,
+    peripheral: *mut AnyObject,
+    delegate: *mut AnyObject,
+    reason: &str,
+) {
+    tracing::warn!(
+        target: "ble_trace",
+        step = "apple_connect.partial_teardown",
+        address = %address,
+        reason = %reason,
+        "Apple BLE central connect: tearing down partial connection"
+    );
+    autoreleasepool(|_| unsafe {
+        let _: () = msg_send![&*manager, cancelPeripheralConnection: peripheral];
+        let _: () = msg_send![peripheral, setDelegate: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![delegate, release];
+        let _: () = msg_send![peripheral, release];
+    });
+    {
+        let mut g = pending().lock_unpoisoned();
+        for kind in [
+            CallbackKind::Connect,
+            CallbackKind::Services,
+            CallbackKind::Chars,
+            CallbackKind::Notify,
+        ] {
+            g.remove(&(address.to_owned(), kind));
+        }
+    }
+}
+
+struct AbandonedConnect {
+    address: String,
+    manager: *mut AnyObject,
+    peripheral: *mut AnyObject,
+    delegate: *mut AnyObject,
+    armed: bool,
+}
+
+// The pointers are only used to cancel and release, which CoreBluetooth
+// allows from any thread.
+unsafe impl Send for AbandonedConnect {}
+
+impl Drop for AbandonedConnect {
+    fn drop(&mut self) {
+        if self.armed {
+            teardown_partial(
+                &self.address,
+                self.manager,
+                self.peripheral,
+                self.delegate,
+                "connect abandoned",
+            );
+        }
+    }
+}
+
 pub async fn connect_peer(
     address: String,
     protocol: PeerProtocol,
@@ -192,40 +251,16 @@ pub async fn connect_peer(
         inited
     });
 
-    // Free fn (not closure) so the future stays `Send` past the captured
-    // raw pointers.
-    fn teardown_partial(
-        address: &str,
-        manager: *mut AnyObject,
-        peripheral: *mut AnyObject,
-        delegate: *mut AnyObject,
-        reason: &str,
-    ) {
-        tracing::warn!(
-            target: "ble_trace",
-            step = "apple_connect.partial_teardown",
-            address = %address,
-            reason = %reason,
-            "Apple BLE central connect: tearing down partial connection"
-        );
-        autoreleasepool(|_| unsafe {
-            let _: () = msg_send![&*manager, cancelPeripheralConnection: peripheral];
-            let _: () = msg_send![peripheral, setDelegate: std::ptr::null::<AnyObject>()];
-            let _: () = msg_send![delegate, release];
-            let _: () = msg_send![peripheral, release];
-        });
-        {
-            let mut g = pending().lock_unpoisoned();
-            for kind in [
-                CallbackKind::Connect,
-                CallbackKind::Services,
-                CallbackKind::Chars,
-                CallbackKind::Notify,
-            ] {
-                g.remove(&(address.to_owned(), kind));
-            }
-        }
-    }
+    // Cancels the connect if this future is dropped part-way (its session
+    // stopped): otherwise it can finish later as a link nobody owns, which
+    // blocks every later connect to that device.
+    let mut guard = AbandonedConnect {
+        address: address.clone(),
+        manager: manager.0,
+        peripheral: peripheral.0,
+        delegate: delegate.0,
+        armed: true,
+    };
 
     // Step 1: connectPeripheral
     tracing::info!(
@@ -242,6 +277,7 @@ pub async fn connect_peer(
             options: std::ptr::null::<AnyObject>()];
     });
     if let Err(e) = await_step(rx, "connect", CONNECT_TIMEOUT).await {
+        guard.armed = false;
         teardown_partial(&address, manager.0, peripheral.0, delegate.0, &e);
         return Err(e);
     }
@@ -265,6 +301,7 @@ pub async fn connect_peer(
         let _: () = msg_send![peripheral.0, discoverServices: &*svc_filter];
     });
     if let Err(e) = await_step(rx, "discoverServices", DISCOVERY_TIMEOUT).await {
+        guard.armed = false;
         teardown_partial(&address, manager.0, peripheral.0, delegate.0, &e);
         return Err(e);
     }
@@ -275,6 +312,7 @@ pub async fn connect_peer(
         Some(p) => SendPtr(p),
         None => {
             let msg = format!("target service {target_service_uuid} not present after discovery");
+            guard.armed = false;
             teardown_partial(&address, manager.0, peripheral.0, delegate.0, &msg);
             return Err(msg);
         }
@@ -299,6 +337,7 @@ pub async fn connect_peer(
             forService: service.0];
     });
     if let Err(e) = await_step(rx, "discoverCharacteristics", DISCOVERY_TIMEOUT).await {
+        guard.armed = false;
         teardown_partial(&address, manager.0, peripheral.0, delegate.0, &e);
         return Err(e);
     }
@@ -318,11 +357,13 @@ pub async fn connect_peer(
         (Some(rx), Some(tx)) => (SendPtr(rx), SendPtr(tx)),
         (None, _) => {
             let msg = format!("rx characteristic {rx_uuid} missing after discovery");
+            guard.armed = false;
             teardown_partial(&address, manager.0, peripheral.0, delegate.0, &msg);
             return Err(msg);
         }
         (_, None) => {
             let msg = format!("tx characteristic {tx_uuid} missing after discovery");
+            guard.armed = false;
             teardown_partial(&address, manager.0, peripheral.0, delegate.0, &msg);
             return Err(msg);
         }
@@ -349,6 +390,7 @@ pub async fn connect_peer(
             let _: () = msg_send![rx_char.0, release];
             let _: () = msg_send![tx_char.0, release];
         }
+        guard.armed = false;
         teardown_partial(&address, manager.0, peripheral.0, delegate.0, &e);
         return Err(e);
     }
@@ -397,7 +439,17 @@ pub async fn connect_peer(
         let mut g = connected_peers().lock_unpoisoned();
         g.insert(address.clone(), peer.clone());
     }
+    guard.armed = false;
     Ok(peer)
+}
+
+/// Whether a connect to `address` is awaited or owned. A connection that
+/// completes with neither was abandoned and is cancelled.
+pub(crate) fn connect_awaited(address: &str) -> bool {
+    pending()
+        .lock_unpoisoned()
+        .contains_key(&(address.to_owned(), CallbackKind::Connect))
+        || is_connected(address)
 }
 
 /// Queue a single already-fragmented value. Full queues refuse the new value;
