@@ -64,6 +64,10 @@ jobs:
           - os: ubuntu-latest
             artifact_suffix: linux-x86_64
             archive: tar.gz
+          # Raspberry Pi and other 64-bit ARM Linux.
+          - os: ubuntu-24.04-arm
+            artifact_suffix: linux-aarch64
+            archive: tar.gz
           - os: macos-latest
             artifact_suffix: macos
             archive: tar.gz

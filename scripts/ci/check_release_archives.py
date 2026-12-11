@@ -18,7 +18,14 @@ BINS = (
     "rnx-rs rnir-rs rnpkg-rs rngit-rs rngcs-rs git-remote-rns"
 ).split()
 DOCS = ("README.md", "LICENSE", "CHANGELOG.md")
-PLATFORMS = {"linux-x86_64": "tar.gz", "macos": "tar.gz", "windows-x86_64": "zip"}
+PLATFORMS = {
+    "linux-x86_64": "tar.gz",
+    "linux-aarch64": "tar.gz",
+    "macos": "tar.gz",
+    "windows-x86_64": "zip",
+}
+# ELF e_machine, little-endian at offset 18: x86-64 and AArch64.
+ELF_MACHINE = {"linux-x86_64": 0x3E, "linux-aarch64": 0xB7}
 
 
 def verify(directory: Path, tag: str) -> None:
@@ -26,7 +33,7 @@ def verify(directory: Path, tag: str) -> None:
         raise ValueError("expected a vX.Y.Z tag")
     names = {f"{PACKAGE}-{tag}-{platform}.{extension}" for platform, extension in PLATFORMS.items()}
     if {p.name for p in directory.iterdir()} != names:
-        raise ValueError("release directory must contain exactly the three platform archives")
+        raise ValueError("release directory must contain exactly the platform archives")
     for platform, extension in PLATFORMS.items():
         path = directory / f"{PACKAGE}-{tag}-{platform}.{extension}"
         payloads = {}
@@ -61,7 +68,8 @@ def verify(directory: Path, tag: str) -> None:
         for name in BINS:
             data = payloads[f"{PACKAGE}/bin/{name}{suffix}"]
             valid = (
-                data.startswith(b"\x7fELF") if platform.startswith("linux") else
+                (data.startswith(b"\x7fELF") and int.from_bytes(data[18:20], "little") == ELF_MACHINE[platform])
+                if platform.startswith("linux") else
                 data.startswith(b"MZ") if platform.startswith("windows") else
                 data[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
             )
@@ -69,17 +77,17 @@ def verify(directory: Path, tag: str) -> None:
                 raise ValueError(f"{path.name}: {name} is not a native binary for {platform}")
     checksums = "".join(f"{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n" for name in sorted(names))
     (directory / "SHA256SUMS").write_text(checksums)
-    print(f"verified {PACKAGE} {tag}: three platform archives, native binaries, source documentation, and checksums")
+    print(f"verified {PACKAGE} {tag}: {len(PLATFORMS)} platform archives, native binaries, source documentation, and checksums")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Check the three release archives, then write SHA256SUMS."
+        description="Check the platform release archives, then write SHA256SUMS."
     )
     parser.add_argument("--tag", required=True, help="release version in vX.Y.Z form, as used in archive names")
     parser.add_argument(
         "--directory", type=Path, required=True,
-        help="directory containing only the three platform archives; SHA256SUMS is written here after validation",
+        help="directory containing only the platform archives; SHA256SUMS is written here after validation",
     )
     args = parser.parse_args()
     verify(args.directory, args.tag)
