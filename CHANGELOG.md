@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bluetooth Peer on iPhone and Mac: a link whose server removed or replaced its service (an Android phone turning Bluetooth Peer off and on keeps the radio link up) is ended and reconnected, instead of staying "connected" while every packet sent on it was lost.
 - Bluetooth Peer on Mac: turning it off and on again in the same process brings the GATT server back. macOS reports any second CBPeripheralManager in a process as Unsupported, so the first is kept and reused, as the central's already was; before, the Mac stopped advertising after its first stop until restart. A connect still in flight when its session stops is cancelled, instead of finishing later as a link nothing owns, which made every later connect to that device time out and back off for 5 minutes.
 - Releases add a `linux-aarch64` archive for Raspberry Pi and other 64-bit ARM Linux, built on an ARM runner with Bluetooth, and the archive check verifies each Linux binary's architecture.
 - `ReticulumHandle::set_ble_peer_enabled` starts or stops the configured `BLEPeerInterface` for an embedder's own switch, without turning on `enable_interface_management`; `configured_ble_peer_name` names it.

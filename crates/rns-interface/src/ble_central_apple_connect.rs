@@ -1015,7 +1015,42 @@ fn peripheral_delegate_class() -> &'static AnyClass {
             }
         }
 
+        // The server replaced or removed its services (an Android server
+        // closing and reopening keeps the radio link up). Without our
+        // service the link carries nothing, so end it and let the scan loop
+        // connect afresh.
+        extern "C" fn did_modify_services(
+            _this: *mut AnyObject,
+            _sel: Sel,
+            peripheral: *mut AnyObject,
+            _invalidated: *mut AnyObject,
+        ) {
+            let address = unsafe { peripheral_identifier(peripheral) };
+            if address.is_empty() {
+                return;
+            }
+            let ours = connected_peers()
+                .lock_unpoisoned()
+                .get(&address)
+                .is_some_and(|peer| peer.peripheral.0 == peripheral && peer.delegate.0 == _this);
+            if !ours || unsafe { find_service(peripheral, RATSPEAK_SERVICE_UUID) }.is_some() {
+                return;
+            }
+            tracing::info!(
+                target: "ble_trace",
+                step = "apple_connect.service_invalidated",
+                address = %address,
+                "Apple BLE central: the peer's service went away; reconnecting"
+            );
+            disconnect_peer(&address);
+        }
+
         unsafe {
+            builder.add_method(
+                sel!(peripheral:didModifyServices:),
+                did_modify_services
+                    as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject),
+            );
             builder.add_method(
                 sel!(peripheral:didDiscoverServices:),
                 did_discover_services
