@@ -227,7 +227,7 @@ impl RNodeStartupOptions {
         )
     }
 
-    #[cfg(any(feature = "ble", target_os = "android", test))]
+    #[cfg(any(feature = "ble", test))]
     pub(crate) const fn persists_bluetooth_enabled(self) -> bool {
         self.persist_bluetooth_enabled
     }

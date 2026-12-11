@@ -1658,7 +1658,7 @@ async fn start_peripheral_session(_identity_hash: &[u8], _generation: u64) -> Re
 
     #[cfg(target_os = "android")]
     {
-        android_peripheral::start_advertising(_identity_hash).await
+        android_peripheral::start_advertising(_generation).await
     }
 
     #[cfg(target_os = "linux")]
@@ -3419,12 +3419,10 @@ mod android_peripheral {
         }
     }
 
-    /// Remove an entry from the registry. Called from the central task's
-    /// cleanup phase so the map doesn't grow unbounded.
-    pub fn unregister_peer_online(address: &str) {
-        if let Ok(mut g) = peer_online_map().lock() {
-            g.remove(address);
-        }
+    /// Remove `address` only while it still holds `flag`: a later attempt
+    /// for the same address may already own the entry.
+    pub fn unregister_peer_online(address: &str, flag: &Arc<AtomicBool>) {
+        super::remove_flag_if_same(&mut peer_online_map().lock_unpoisoned(), address, flag);
     }
 
     fn signal_peer_offline(address: &str) {
@@ -3682,157 +3680,386 @@ mod android_peripheral {
         })
     }
 
-    pub async fn start_advertising(identity_hash: &[u8]) -> Result<(), String> {
-        let id_hash = identity_hash.to_vec();
-        tokio::task::spawn_blocking(move || {
-            with_env(|env| {
-                // ── 1. Open GATT Server ──
-                let context = get_app_context(env)?;
-                let id_bytes = env.byte_array_from_slice(&id_hash)
-                    .map_err(|e| format!("byte_array: {e}"))?;
+    static ADAPTER_ON: AtomicBool = AtomicBool::new(false);
+    static ADVERTISE_RETRY: AtomicBool = AtomicBool::new(false);
 
-                let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
-                    .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
-                let opened = env.call_static_method(
-                    server_cls, "openGattServer",
-                    "(Landroid/content/Context;[B)Z",
-                    &[JValue::Object(context), JValue::Object(JObject::from(id_bytes))],
-                ).map_err(|e| format!("openGattServer: {e}"))?.z().unwrap_or(false);
+    fn adapter_changed() -> &'static tokio::sync::Notify {
+        static CHANGED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+        CHANGED.get_or_init(tokio::sync::Notify::new)
+    }
 
-                if !opened {
-                    tracing::warn!("Android BLE Peripheral: GATT server failed to open");
+    /// Open, close and the advertiser slots change only under this lock, and
+    /// an open re-checks its session under it.
+    fn peripheral_lifecycle() -> &'static std::sync::Mutex<()> {
+        static LIFECYCLE: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        LIFECYCLE.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
+    const ADVERTISE_RETRY_MIN: Duration = Duration::from_secs(5);
+    const ADVERTISE_RETRY_MAX: Duration = Duration::from_secs(300);
+    const WATCH_TICK: Duration = Duration::from_secs(5);
+
+    /// Learn the radio state, then hand the server to a watcher that keeps it
+    /// in step with Bluetooth for the rest of the session.
+    pub async fn start_advertising(generation: u64) -> Result<(), String> {
+        let on = tokio::task::spawn_blocking(observe_adapter)
+            .await
+            .map_err(|e| format!("{e}"))??;
+        ADAPTER_ON.store(on, Ordering::SeqCst);
+        ADVERTISE_RETRY.store(false, Ordering::SeqCst);
+        if !generation_is_current(generation) {
+            return Ok(());
+        }
+        track_child_task(generation, tokio::spawn(peripheral_watcher(generation)));
+        Ok(())
+    }
+
+    fn observe_adapter() -> Result<bool, String> {
+        with_env(|env| {
+            let context = get_app_context(env)?;
+            let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
+                .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
+            env.call_static_method(
+                server_cls,
+                "observeAdapter",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(context)],
+            )
+            .map_err(|e| format!("observeAdapter: {e}"))?
+            .z()
+            .map_err(|e| format!("{e}"))
+        })
+    }
+
+    async fn peripheral_watcher(generation: u64) {
+        let mut last_on: Option<bool> = None;
+        let mut retry_at: Option<tokio::time::Instant> = None;
+        let mut backoff = ADVERTISE_RETRY_MIN;
+        loop {
+            if !generation_is_current(generation) {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if ADVERTISE_RETRY.swap(false, Ordering::SeqCst) && retry_at.is_none() {
+                retry_at = Some(now + backoff);
+                backoff = (backoff * 2).min(ADVERTISE_RETRY_MAX);
+            }
+            let on = ADAPTER_ON.load(Ordering::SeqCst);
+            let mut open = false;
+            if last_on != Some(on) {
+                last_on = Some(on);
+                retry_at = None;
+                backoff = ADVERTISE_RETRY_MIN;
+                let radio = if on { RoleRadio::Ready } else { RoleRadio::Off };
+                report_role(Role::Central, Some(radio));
+                report_role(Role::Peripheral, Some(radio));
+                if on {
+                    open = true;
                 } else {
-                    tracing::info!("Android BLE Peripheral: GATT server opened");
+                    tracing::info!(
+                        "Android BLE Peripheral: Bluetooth off; closing the GATT server"
+                    );
+                    let _ = tokio::task::spawn_blocking(|| {
+                        close_server_and_forget_advertiser();
+                        peer_client_disconnect_all();
+                    })
+                    .await;
                 }
-
-                // ── 2. Start BLE Advertising ──
-                // Use BluetoothManager.getAdapter() (modern API), not the
-                // deprecated BluetoothAdapter.getDefaultAdapter() which
-                // throws SecurityException on Android 12+ without the
-                // BLUETOOTH_CONNECT permission and is removed on some 14+
-                // vendor builds.
-                let adapter = get_bluetooth_adapter(env, context)?;
-
-                let advertiser = env.call_method(
-                    adapter, "getBluetoothLeAdvertiser",
-                    "()Landroid/bluetooth/le/BluetoothLeAdvertiser;", &[],
-                ).map_err(|e| { jni_clear(env); format!("getBluetoothLeAdvertiser: {e}") })?
-                 .l().map_err(|e| format!("{e}"))?;
-                if advertiser.is_null() {
-                    return Err("BluetoothLeAdvertiser unavailable (multi-adv not supported?)".into());
+            } else if on && retry_at.is_some_and(|at| now >= at) {
+                retry_at = None;
+                open = true;
+            }
+            if open {
+                let opened =
+                    tokio::task::spawn_blocking(move || open_server_and_advertise(generation))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")));
+                match opened {
+                    Ok(()) => report_role(Role::Peripheral, Some(RoleRadio::Ready)),
+                    Err(reason) if generation_is_current(generation) => {
+                        tracing::warn!(%reason, "Android BLE Peripheral: start failed; running central-only");
+                        report_role(Role::Peripheral, Some(RoleRadio::Unavailable));
+                        super::dispatch_event(BlePeerEvent::PeripheralUnavailable { reason });
+                        retry_at = Some(tokio::time::Instant::now() + backoff);
+                        backoff = (backoff * 2).min(ADVERTISE_RETRY_MAX);
+                    }
+                    Err(_) => break,
                 }
+            }
+            let wait = retry_at
+                .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+                .unwrap_or(WATCH_TICK)
+                .min(WATCH_TICK);
+            let _ = tokio::time::timeout(wait, adapter_changed().notified()).await;
+        }
+    }
 
-                // Build AdvertiseSettings
-                let settings_cls = env.find_class("android/bluetooth/le/AdvertiseSettings$Builder")
-                    .map_err(|e| format!("{e}"))?;
-                let builder = env.new_object(settings_cls, "()V", &[]).map_err(|e| format!("{e}"))?;
-                env.call_method(builder, "setAdvertiseMode",
-                    "(I)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
-                    &[JValue::Int(1)]).ok(); // BALANCED
-                jni_clear(env);
-                env.call_method(builder, "setTxPowerLevel",
-                    "(I)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
-                    &[JValue::Int(3)]).ok(); // HIGH
-                jni_clear(env);
-                env.call_method(builder, "setConnectable",
-                    "(Z)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
-                    &[JValue::Bool(1)]).ok();
-                jni_clear(env);
-                let settings = env.call_method(builder, "build",
-                    "()Landroid/bluetooth/le/AdvertiseSettings;", &[])
-                    .map_err(|e| { jni_clear(env); format!("{e}") })?
-                    .l().map_err(|e| format!("{e}"))?;
+    /// Replace any server and advertiser with fresh ones for `generation`.
+    fn open_server_and_advertise(generation: u64) -> Result<(), String> {
+        let _guard = peripheral_lifecycle().lock_unpoisoned();
+        if !generation_is_current(generation) {
+            return Err("session ended".into());
+        }
+        close_locked();
+        let result = with_env(|env| {
+            let context = get_app_context(env)?;
+            // The identity hash is not served over GATT.
+            let id_bytes = env
+                .byte_array_from_slice(&[])
+                .map_err(|e| format!("byte_array: {e}"))?;
+            let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
+                .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
+            let opened = env
+                .call_static_method(
+                    server_cls,
+                    "openGattServer",
+                    "(Landroid/content/Context;[B)Z",
+                    &[
+                        JValue::Object(context),
+                        JValue::Object(JObject::from(id_bytes)),
+                    ],
+                )
+                .map_err(|e| format!("openGattServer: {e}"))?
+                .z()
+                .unwrap_or(false);
+            if !opened {
+                return Err("the GATT server did not open".into());
+            }
+            tracing::info!("Android BLE Peripheral: GATT server opened");
 
-                // Advertise the Ratspeak service UUID.
-                let data_cls = env.find_class("android/bluetooth/le/AdvertiseData$Builder")
-                    .map_err(|e| format!("{e}"))?;
-                let data_b = env.new_object(data_cls, "()V", &[]).map_err(|e| format!("{e}"))?;
+            // ── 2. Start BLE Advertising ──
+            // Use BluetoothManager.getAdapter() (modern API), not the
+            // deprecated BluetoothAdapter.getDefaultAdapter() which
+            // throws SecurityException on Android 12+ without the
+            // BLUETOOTH_CONNECT permission and is removed on some 14+
+            // vendor builds.
+            let adapter = get_bluetooth_adapter(env, context)?;
 
-                let uuid_cls = env.find_class("java/util/UUID").map_err(|e| format!("{e}"))?;
-                let puuid_cls = env.find_class("android/os/ParcelUuid").map_err(|e| format!("{e}"))?;
+            let advertiser = env
+                .call_method(
+                    adapter,
+                    "getBluetoothLeAdvertiser",
+                    "()Landroid/bluetooth/le/BluetoothLeAdvertiser;",
+                    &[],
+                )
+                .map_err(|e| {
+                    jni_clear(env);
+                    format!("getBluetoothLeAdvertiser: {e}")
+                })?
+                .l()
+                .map_err(|e| format!("{e}"))?;
+            if advertiser.is_null() {
+                return Err("BluetoothLeAdvertiser unavailable (multi-adv not supported?)".into());
+            }
 
-                let r_str = env.new_string(RATSPEAK_SERVICE_UUID.to_string()).map_err(|e| format!("{e}"))?;
-                let r_uuid = env.call_static_method(uuid_cls, "fromString",
+            // Build AdvertiseSettings
+            let settings_cls = env
+                .find_class("android/bluetooth/le/AdvertiseSettings$Builder")
+                .map_err(|e| format!("{e}"))?;
+            let builder = env
+                .new_object(settings_cls, "()V", &[])
+                .map_err(|e| format!("{e}"))?;
+            env.call_method(
+                builder,
+                "setAdvertiseMode",
+                "(I)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
+                &[JValue::Int(1)],
+            )
+            .ok(); // BALANCED
+            jni_clear(env);
+            env.call_method(
+                builder,
+                "setTxPowerLevel",
+                "(I)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
+                &[JValue::Int(3)],
+            )
+            .ok(); // HIGH
+            jni_clear(env);
+            env.call_method(
+                builder,
+                "setConnectable",
+                "(Z)Landroid/bluetooth/le/AdvertiseSettings$Builder;",
+                &[JValue::Bool(1)],
+            )
+            .ok();
+            jni_clear(env);
+            let settings = env
+                .call_method(
+                    builder,
+                    "build",
+                    "()Landroid/bluetooth/le/AdvertiseSettings;",
+                    &[],
+                )
+                .map_err(|e| {
+                    jni_clear(env);
+                    format!("{e}")
+                })?
+                .l()
+                .map_err(|e| format!("{e}"))?;
+
+            // Advertise the Ratspeak service UUID.
+            let data_cls = env
+                .find_class("android/bluetooth/le/AdvertiseData$Builder")
+                .map_err(|e| format!("{e}"))?;
+            let data_b = env
+                .new_object(data_cls, "()V", &[])
+                .map_err(|e| format!("{e}"))?;
+
+            let uuid_cls = env
+                .find_class("java/util/UUID")
+                .map_err(|e| format!("{e}"))?;
+            let puuid_cls = env
+                .find_class("android/os/ParcelUuid")
+                .map_err(|e| format!("{e}"))?;
+
+            let r_str = env
+                .new_string(RATSPEAK_SERVICE_UUID.to_string())
+                .map_err(|e| format!("{e}"))?;
+            let r_uuid = env
+                .call_static_method(
+                    uuid_cls,
+                    "fromString",
                     "(Ljava/lang/String;)Ljava/util/UUID;",
-                    &[JValue::Object(r_str.into())])
-                    .map_err(|e| { jni_clear(env); format!("{e}") })?
-                    .l().map_err(|e| format!("{e}"))?;
-                let r_puuid = env.new_object(puuid_cls, "(Ljava/util/UUID;)V",
-                    &[JValue::Object(r_uuid)]).map_err(|e| format!("{e}"))?;
-                env.call_method(data_b, "addServiceUuid",
-                    "(Landroid/os/ParcelUuid;)Landroid/bluetooth/le/AdvertiseData$Builder;",
-                    &[JValue::Object(r_puuid)]).ok();
-                jni_clear(env);
+                    &[JValue::Object(r_str.into())],
+                )
+                .map_err(|e| {
+                    jni_clear(env);
+                    format!("{e}")
+                })?
+                .l()
+                .map_err(|e| format!("{e}"))?;
+            let r_puuid = env
+                .new_object(puuid_cls, "(Ljava/util/UUID;)V", &[JValue::Object(r_uuid)])
+                .map_err(|e| format!("{e}"))?;
+            env.call_method(
+                data_b,
+                "addServiceUuid",
+                "(Landroid/os/ParcelUuid;)Landroid/bluetooth/le/AdvertiseData$Builder;",
+                &[JValue::Object(r_puuid)],
+            )
+            .ok();
+            jni_clear(env);
 
-                let ad_data = env.call_method(data_b, "build",
-                    "()Landroid/bluetooth/le/AdvertiseData;", &[])
-                    .map_err(|e| { jni_clear(env); format!("{e}") })?
-                    .l().map_err(|e| format!("{e}"))?;
+            let ad_data = env
+                .call_method(
+                    data_b,
+                    "build",
+                    "()Landroid/bluetooth/le/AdvertiseData;",
+                    &[],
+                )
+                .map_err(|e| {
+                    jni_clear(env);
+                    format!("{e}")
+                })?
+                .l()
+                .map_err(|e| format!("{e}"))?;
 
-                // Create AdvertiseCallback
-                let callback_cls = find_app_class(env, "org.ratspeak.android.RatspeakAdvertiseCallback")
+            // Create AdvertiseCallback
+            let callback_cls =
+                find_app_class(env, "org.ratspeak.android.RatspeakAdvertiseCallback")
                     .map_err(|e| format!("RatspeakAdvertiseCallback class not found: {e}"))?;
-                let callback = env.new_object(callback_cls, "()V", &[])
-                    .map_err(|e| { jni_clear(env); format!("RatspeakAdvertiseCallback init: {e}") })?;
-                let callback_ref = env.new_global_ref(callback).map_err(|e| format!("{e}"))?;
+            let callback = env
+                .new_object(callback_cls, "(J)V", &[JValue::Long(generation as i64)])
+                .map_err(|e| {
+                    jni_clear(env);
+                    format!("RatspeakAdvertiseCallback init: {e}")
+                })?;
+            let callback_ref = env.new_global_ref(callback).map_err(|e| format!("{e}"))?;
 
-                env.call_method(advertiser, "startAdvertising",
-                    "(Landroid/bluetooth/le/AdvertiseSettings;Landroid/bluetooth/le/AdvertiseData;Landroid/bluetooth/le/AdvertiseCallback;)V",
-                    &[JValue::Object(settings), JValue::Object(ad_data), JValue::Object(callback_ref.as_obj())])
-                    .map_err(|e| { jni_clear(env); format!("startAdvertising: {e}") })?;
+            env.call_method(advertiser, "startAdvertising",
+                "(Landroid/bluetooth/le/AdvertiseSettings;Landroid/bluetooth/le/AdvertiseData;Landroid/bluetooth/le/AdvertiseCallback;)V",
+                &[JValue::Object(settings), JValue::Object(ad_data), JValue::Object(callback_ref.as_obj())])
+                .map_err(|e| { jni_clear(env); format!("startAdvertising: {e}") })?;
 
-                if let Ok(mut slot) = advertiser_slot().lock() {
-                    *slot = Some(env.new_global_ref(advertiser).map_err(|e| format!("{e}"))?);
+            *advertiser_slot().lock_unpoisoned() =
+                Some(env.new_global_ref(advertiser).map_err(|e| format!("{e}"))?);
+            *callback_slot().lock_unpoisoned() = Some(callback_ref);
+            tracing::info!("Android BLE Peripheral: advertising started");
+            Ok(())
+        });
+        if result.is_err() {
+            close_locked();
+        }
+        result
+    }
+
+    fn close_server_and_forget_advertiser() {
+        let _guard = peripheral_lifecycle().lock_unpoisoned();
+        close_locked();
+    }
+
+    fn close_locked() {
+        let adv_ref = advertiser_slot().lock_unpoisoned().take();
+        let callback_ref = callback_slot().lock_unpoisoned().take();
+        if let Some(adv) = adv_ref {
+            let _ = with_env(|env| {
+                let cb = callback_ref
+                    .as_ref()
+                    .map(|r| r.as_obj())
+                    .unwrap_or(JObject::null());
+                // Throws IllegalStateException once Bluetooth is already off
+                // (Android 10–14); the slots are cleared either way.
+                if let Err(e) = env.call_method(
+                    adv.as_obj(),
+                    "stopAdvertising",
+                    "(Landroid/bluetooth/le/AdvertiseCallback;)V",
+                    &[JValue::Object(cb)],
+                ) {
+                    jni_clear(env);
+                    tracing::debug!(error = %e, "Android BLE Peripheral: stopAdvertising");
                 }
-                if let Ok(mut slot) = callback_slot().lock() {
-                    *slot = Some(callback_ref);
-                }
-                tracing::info!("Android BLE Peripheral: advertising started");
-                Ok(())
-            })
-        }).await.map_err(|e| format!("{e}"))?
+                Ok::<(), String>(())
+            });
+        }
+        let _ = with_env(|env| {
+            let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
+                .map_err(|e| e.to_string())?;
+            env.call_static_method(server_cls, "closeGattServer", "()V", &[])
+                .map_err(|e| format!("closeGattServer: {e}"))?;
+            Ok::<(), String>(())
+        });
     }
 
     pub async fn stop_advertising() -> Result<(), String> {
-        peer_client_disconnect_all();
-        tokio::task::spawn_blocking(|| {
-            // Close GATT server
-            with_env(|env| {
-                let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
-                    .map_err(|e| e.to_string())?;
-                env.call_static_method(server_cls, "closeGattServer", "()V", &[])
-                    .map_err(|e| format!("closeGattServer: {e}"))?;
-                Ok(())
-            })
-            .ok();
+        tokio::task::spawn_blocking(close_server_and_forget_advertiser)
+            .await
+            .map_err(|e| format!("{e}"))
+    }
 
-            // Stop advertising
-            let adv_ref = advertiser_slot()
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take());
-            let callback_ref = callback_slot().lock().ok().and_then(|mut slot| slot.take());
-            if let Some(adv) = adv_ref {
-                with_env(|env| {
-                    let cb = callback_ref
-                        .as_ref()
-                        .map(|r| r.as_obj())
-                        .unwrap_or(JObject::null());
-                    env.call_method(
-                        adv.as_obj(),
-                        "stopAdvertising",
-                        "(Landroid/bluetooth/le/AdvertiseCallback;)V",
-                        &[JValue::Object(cb)],
-                    )
-                    .map_err(|e| format!("{e}"))?;
-                    tracing::info!("Android BLE Peripheral: advertising stopped");
-                    Ok(())
-                })?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| format!("{e}"))?
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_ratspeak_android_RatspeakBleServer_nativeAdapterStateChanged(
+        _env: jni::JNIEnv,
+        _class: jni::sys::jclass,
+        state: jni::sys::jint,
+    ) {
+        if let Some(on) = super::adapter_state_on(state) {
+            ADAPTER_ON.store(on, Ordering::SeqCst);
+            adapter_changed().notify_one();
+        }
+    }
+
+    /// An advertiser this session started failed after `startAdvertising`
+    /// returned. Retryable failures restart the server with backoff.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_ratspeak_android_RatspeakAdvertiseCallback_nativeAdvertiseFailed(
+        env: jni::JNIEnv,
+        _this: jni::sys::jobject,
+        generation: jni::sys::jlong,
+        reason: jni::sys::jstring,
+        retryable: jni::sys::jboolean,
+    ) {
+        if !generation_is_current(generation as u64) {
+            return;
+        }
+        let reason = jstring_to_owned(&env, reason);
+        report_role(Role::Peripheral, Some(RoleRadio::Unavailable));
+        super::dispatch_event(BlePeerEvent::PeripheralUnavailable {
+            reason: format!("advertising failed: {reason}"),
+        });
+        if retryable != 0 {
+            ADVERTISE_RETRY.store(true, Ordering::SeqCst);
+            adapter_changed().notify_one();
+        }
     }
 
     // ── JNI native methods called by RatspeakGattCallback.kt ──
@@ -3920,10 +4147,9 @@ mod android_peripheral {
             .unwrap_or_default()
     }
 
-    /// Push a notification to a specific connected GATT-server peer over the named
-    /// TX characteristic. Returns false if the JVM bridge is unavailable or the
-    /// Kotlin call fails. Used by the spawn function's outbound fan-out.
-    pub fn notify_tx(peer_address: &str, char_uuid: Uuid, data: &[u8]) -> bool {
+    /// Push one notification frame to a subscribed central over the named TX
+    /// characteristic.
+    pub fn notify_tx(peer_address: &str, char_uuid: Uuid, data: &[u8]) -> super::NotifyOutcome {
         with_env(|env| {
             let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
                 .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
@@ -3936,23 +4162,45 @@ mod android_peripheral {
             let payload = env
                 .byte_array_from_slice(data)
                 .map_err(|e| format!("byte array: {e}"))?;
-            let ok = env
-                .call_static_method(
-                    server_cls,
-                    "notifyTx",
-                    "(Ljava/lang/String;Ljava/lang/String;[B)Z",
-                    &[
-                        JValue::Object(addr_str.into()),
-                        JValue::Object(uuid_str.into()),
-                        JValue::Object(JObject::from(payload)),
-                    ],
-                )
-                .map_err(|e| format!("notifyTx call: {e}"))?
-                .z()
-                .unwrap_or(false);
-            Ok(ok)
+            env.call_static_method(
+                server_cls,
+                "notifyTx",
+                "(Ljava/lang/String;Ljava/lang/String;[B)I",
+                &[
+                    JValue::Object(addr_str.into()),
+                    JValue::Object(uuid_str.into()),
+                    JValue::Object(JObject::from(payload)),
+                ],
+            )
+            .map_err(|e| format!("notifyTx call: {e}"))?
+            .i()
+            .map_err(|e| format!("{e}"))
         })
-        .unwrap_or(false)
+        .map(super::NotifyOutcome::from_code)
+        // A bridge failure drops the packet but keeps the writer.
+        .unwrap_or(super::NotifyOutcome::Backpressure)
+    }
+
+    /// The notify payload size one central negotiated (20 until it does).
+    pub fn server_payload(peer_address: &str) -> usize {
+        let v = with_env(|env| {
+            let cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
+                .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
+            let addr_str = env
+                .new_string(peer_address)
+                .map_err(|e| format!("addr string: {e}"))?;
+            env.call_static_method(
+                cls,
+                "getMtu",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(addr_str.into())],
+            )
+            .map_err(|e| format!("getMtu: {e}"))?
+            .i()
+            .map_err(|e| format!("{e}"))
+        })
+        .unwrap_or(20);
+        (v.max(0) as usize).clamp(20, 514)
     }
 
     /// Snapshot of GATT-server-side central addresses currently subscribed to
@@ -4013,47 +4261,6 @@ mod android_peripheral {
             Ok(super::parse_newline_addresses(&owned))
         })
         .unwrap_or_default()
-    }
-
-    /// Broadcast a notification to every subscribed central on the named TX
-    /// characteristic, optionally excluding `exclude_address` (used by the
-    /// anti-loop filter to skip echoing a packet back to the peer it arrived
-    /// from). Returns the number of subscribers we attempted to notify.
-    #[allow(dead_code)]
-    pub fn broadcast_notify_tx(char_uuid: Uuid, data: &[u8], exclude_address: Option<&str>) -> i32 {
-        with_env(|env| {
-            let server_cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
-                .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
-            let uuid_str = env
-                .new_string(char_uuid.to_string())
-                .map_err(|e| format!("uuid string: {e}"))?;
-            let payload = env
-                .byte_array_from_slice(data)
-                .map_err(|e| format!("byte array: {e}"))?;
-            let exclude_obj = match exclude_address {
-                Some(a) => JObject::from(
-                    env.new_string(a)
-                        .map_err(|e| format!("exclude string: {e}"))?,
-                ),
-                None => JObject::null(),
-            };
-            let count = env
-                .call_static_method(
-                    server_cls,
-                    "broadcastTx",
-                    "(Ljava/lang/String;[BLjava/lang/String;)I",
-                    &[
-                        JValue::Object(uuid_str.into()),
-                        JValue::Object(JObject::from(payload)),
-                        JValue::Object(exclude_obj),
-                    ],
-                )
-                .map_err(|e| format!("broadcastTx call: {e}"))?
-                .i()
-                .unwrap_or(0);
-            Ok(count)
-        })
-        .unwrap_or(0)
     }
 
     // ── Native Central role (Kotlin RatspeakBlePeerClient) ──
@@ -4164,34 +4371,6 @@ mod android_peripheral {
         .unwrap_or(false)
     }
 
-    /// Minimum negotiated ATT payload across every central subscribed to
-    /// `char_uuid` on our GATT server. Used by the peripheral broadcast
-    /// fan-out to size fragments so a single notify reaches everyone.
-    /// Falls back to the ATT minimum (20 bytes) when no subscribers.
-    pub fn min_subscribed_payload(char_uuid: Uuid) -> usize {
-        const FALLBACK: usize = 20;
-        let v = with_env(|env| {
-            let cls = find_app_class(env, "org.ratspeak.android.RatspeakBleServer")
-                .map_err(|e| format!("RatspeakBleServer class: {e}"))?;
-            let uuid_str = env
-                .new_string(char_uuid.to_string())
-                .map_err(|e| format!("uuid string: {e}"))?;
-            let mtu = env
-                .call_static_method(
-                    cls,
-                    "getMinSubscribedPayload",
-                    "(Ljava/lang/String;)I",
-                    &[JValue::Object(uuid_str.into())],
-                )
-                .map_err(|e| format!("getMinSubscribedPayload: {e}"))?
-                .i()
-                .map_err(|e| format!("{e}"))?;
-            Ok(mtu)
-        })
-        .unwrap_or(FALLBACK as i32);
-        if v <= 0 { FALLBACK } else { v as usize }
-    }
-
     /// Negotiated payload size (MTU - 3) for the Central-side peer client at
     /// `address`. Returns the conservative 20-byte default if the bridge is
     /// unavailable, the address has no live client, or MTU negotiation hasn't
@@ -4244,18 +4423,19 @@ mod android_peripheral {
     /// releases native GATT connections immediately instead of waiting for
     /// later callbacks or scan-loop cleanup.
     pub fn peer_client_disconnect_all() {
-        let addrs = peer_online_map()
-            .lock()
-            .ok()
-            .map(|g| g.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        for addr in &addrs {
-            signal_peer_offline(addr);
-            peer_client_disconnect(addr);
+        for flag in peer_online_map().lock_unpoisoned().values() {
+            flag.store(false, Ordering::SeqCst);
         }
-        if let Ok(mut g) = peer_online_map().lock() {
-            g.clear();
-        }
+        // Kotlin also holds attempts still connecting, which Rust has no
+        // entry for yet.
+        let _ = with_env(|env| {
+            let cls = find_app_class(env, "org.ratspeak.android.RatspeakBlePeerClient")
+                .map_err(|e| format!("RatspeakBlePeerClient class: {e}"))?;
+            env.call_static_method(cls, "disconnectAll", "()V", &[])
+                .map_err(|e| format!("disconnectAll: {e}"))?;
+            Ok::<(), String>(())
+        });
+        peer_online_map().lock_unpoisoned().clear();
     }
 
     /// Scan for nearby BLE mesh peers using a service-UUID filter at the
@@ -5874,6 +6054,140 @@ fn central_writer_key(address: &str) -> String {
     format!("central:{address}")
 }
 
+#[cfg(any(test, target_os = "android"))]
+const PERIPHERAL_WRITER_PREFIX: &str = "peripheral:";
+
+#[cfg(any(test, target_os = "android"))]
+fn peripheral_writer_key(address: &str) -> String {
+    format!("{PERIPHERAL_WRITER_PREFIX}{address}")
+}
+
+/// Subscribers that need a notify writer, and writers whose subscriber left.
+#[cfg(any(test, target_os = "android"))]
+fn reconcile_notify_writers<'a>(
+    writer_keys: impl Iterator<Item = &'a String>,
+    subscribed: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let existing: std::collections::HashSet<&str> = writer_keys
+        .filter_map(|key| key.strip_prefix(PERIPHERAL_WRITER_PREFIX))
+        .collect();
+    let add = subscribed
+        .iter()
+        .filter(|addr| !existing.contains(addr.as_str()))
+        .cloned()
+        .collect();
+    let remove = existing
+        .iter()
+        .filter(|addr| !subscribed.iter().any(|s| s == *addr))
+        .map(|addr| (*addr).to_owned())
+        .collect();
+    (add, remove)
+}
+
+/// What one Android notification did (`RatspeakMobilePolicy.NOTIFY_*`).
+#[cfg(any(test, target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotifyOutcome {
+    Sent,
+    /// Drop the rest of this packet; the subscriber stays.
+    Backpressure,
+    /// The subscriber left; its writer ends.
+    Gone,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl NotifyOutcome {
+    fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::Sent,
+            2 => Self::Gone,
+            _ => Self::Backpressure,
+        }
+    }
+}
+
+/// Android adapter states: on is `STATE_ON` (12); off is `STATE_OFF` (10) or
+/// `STATE_TURNING_OFF` (13). `STATE_TURNING_ON` (11) waits for 12.
+#[cfg(any(test, target_os = "android"))]
+fn adapter_state_on(state: i32) -> Option<bool> {
+    match state {
+        12 => Some(true),
+        10 | 13 => Some(false),
+        _ => None,
+    }
+}
+
+/// Remove `address` only while it maps to this very flag.
+#[cfg(any(test, target_os = "android"))]
+fn remove_flag_if_same(
+    map: &mut HashMap<String, Arc<AtomicBool>>,
+    address: &str,
+    flag: &Arc<AtomicBool>,
+) -> bool {
+    if map.get(address).is_some_and(|held| Arc::ptr_eq(held, flag)) {
+        map.remove(address);
+        true
+    } else {
+        false
+    }
+}
+
+/// One subscriber's notify writer: its own queue and pace, so a slow or
+/// distant central can't hold up the others.
+#[cfg(target_os = "android")]
+fn spawn_android_notify_writer(
+    address: String,
+    generation: u64,
+    anti_loop: AntiLoopMap,
+    writers: PeerWriterRegistry,
+) -> PeerWriterLease {
+    let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+    let lease = PeerWriterLease::new(tx);
+    let lease_id = lease.id;
+    track_child_task(
+        generation,
+        tokio::spawn(async move {
+            while let Some(data) = rx.recv().await {
+                if !generation_is_current(generation) {
+                    break;
+                }
+                if !mobile_peripheral_fanout_allowed(anti_loop_should_send(
+                    &anti_loop, &address, &data,
+                )) {
+                    continue;
+                }
+                let addr = address.clone();
+                // One blocking thread per packet: the gate can hold each
+                // fragment up to 250 ms.
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let frags = fragment_packet(&data, android_peripheral::server_payload(&addr));
+                    let total = frags.len();
+                    for (idx, frag) in frags.iter().enumerate() {
+                        match android_peripheral::notify_tx(&addr, RATSPEAK_TX_UUID, frag) {
+                            NotifyOutcome::Sent => sleep_after_ble_fragment_blocking(idx, total),
+                            other => return other,
+                        }
+                    }
+                    NotifyOutcome::Sent
+                })
+                .await
+                .unwrap_or(NotifyOutcome::Backpressure);
+                match outcome {
+                    NotifyOutcome::Sent => {}
+                    NotifyOutcome::Backpressure => tracing::warn!(
+                        peer = %address,
+                        "Android BLE peripheral: notification backpressure, packet dropped"
+                    ),
+                    NotifyOutcome::Gone => break,
+                }
+            }
+            let mut writers = writers.write().await;
+            remove_peer_writer_if_current(&mut writers, &peripheral_writer_key(&address), lease_id);
+        }),
+    );
+    lease
+}
+
 #[cfg(all(
     feature = "ble",
     not(any(target_os = "android", target_os = "ios", target_os = "macos"))
@@ -6478,8 +6792,38 @@ pub async fn spawn_ble_peer_interface(
                 }
                 txb_w.fetch_add(payload.len() as u64, Ordering::Relaxed);
 
-                // (a) Centrals we initiated to — peer_write_loop fragments inside
-                //     and runs its own per-peer anti-loop check before writing.
+                // Android subscribers get writers of their own before this
+                // packet goes out, so a new one's first packet (usually the
+                // SubscribeReady announce) reaches it.
+                #[cfg(target_os = "android")]
+                {
+                    let subscribed = tokio::task::spawn_blocking(|| {
+                        android_peripheral::subscribed_addresses_for(RATSPEAK_TX_UUID)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let (add, remove) =
+                        reconcile_notify_writers(writers_w.read().await.keys(), &subscribed);
+                    if !add.is_empty() || !remove.is_empty() {
+                        let mut writers = writers_w.write().await;
+                        for addr in remove {
+                            writers.remove(&peripheral_writer_key(&addr));
+                        }
+                        for addr in add {
+                            let lease = spawn_android_notify_writer(
+                                addr.clone(),
+                                generation,
+                                anti_loop_fan.clone(),
+                                writers_w.clone(),
+                            );
+                            writers.insert(peripheral_writer_key(&addr), lease);
+                        }
+                    }
+                }
+
+                // (a) Per-peer writers: centrals we initiated to (and, on
+                //     Android, our own subscribers). Each runs its own anti-loop
+                //     check before writing.
                 let writer_snapshot = {
                     let readers = writers_w.read().await;
                     readers
@@ -6587,57 +6931,6 @@ pub async fn spawn_ble_peer_interface(
                                 break;
                             }
                             pace_after_ble_fragment(idx, frags.len()).await;
-                        }
-                    }
-                }
-                #[cfg(target_os = "android")]
-                {
-                    // Query the min subscribed payload so the chunk size adapts
-                    // to the lowest-capacity central, alongside the subscriber
-                    // list for anti-loop addressing.
-                    let (rats_mtu, rats_subs) = tokio::task::spawn_blocking(|| {
-                        (
-                            android_peripheral::min_subscribed_payload(RATSPEAK_TX_UUID),
-                            android_peripheral::subscribed_addresses_for(RATSPEAK_TX_UUID),
-                        )
-                    })
-                    .await
-                    .unwrap_or((20, Vec::new()));
-                    let rats_frags = fragment_packet(&payload, rats_mtu);
-                    for addr in &rats_subs {
-                        // See the Apple branch: both roles remain live until
-                        // native disconnect is observed, so never suppress a
-                        // current peripheral send from historical central state.
-                        if !mobile_peripheral_fanout_allowed(anti_loop_should_send(
-                            &anti_loop_fan,
-                            addr,
-                            &payload,
-                        )) {
-                            continue;
-                        }
-                        let addr_owned = addr.clone();
-                        let frags_owned = rats_frags.clone();
-                        let notify_ok = tokio::task::spawn_blocking(move || {
-                            let total = frags_owned.len();
-                            for (idx, frag) in frags_owned.iter().enumerate() {
-                                if !android_peripheral::notify_tx(
-                                    &addr_owned,
-                                    RATSPEAK_TX_UUID,
-                                    frag,
-                                ) {
-                                    return false;
-                                }
-                                sleep_after_ble_fragment_blocking(idx, total);
-                            }
-                            true
-                        })
-                        .await
-                        .unwrap_or(false);
-                        if !notify_ok {
-                            tracing::warn!(
-                                peer = %addr,
-                                "Android BLE peripheral fan-out stopped after notification backpressure"
-                            );
                         }
                     }
                 }
@@ -7306,7 +7599,7 @@ pub async fn spawn_ble_peer_interface(
                         // Identity-keyed tracking is gone because the BLE link
                         // no longer exchanges identity.
                         record_disconnect(&recently_disc, addr);
-                        android_peripheral::unregister_peer_online(addr);
+                        android_peripheral::unregister_peer_online(addr, online);
                         dropped_addrs.push(addr.clone());
                     }
                     alive
@@ -7415,6 +7708,11 @@ pub async fn spawn_ble_peer_interface(
                         "BLE mesh (Android) peer discovered, connecting..."
                     );
 
+                    // Registered first, so a link that drops the moment the
+                    // connect returns still finds its flag.
+                    let peer_online = Arc::new(AtomicBool::new(true));
+                    android_peripheral::register_peer_online(addr.clone(), peer_online.clone());
+
                     // Blocking connect call — Kotlin uses CountDownLatches that
                     // would deadlock on the GATT callback thread.
                     let addr_clone = addr.clone();
@@ -7423,15 +7721,18 @@ pub async fn spawn_ble_peer_interface(
                     })
                     .await
                     .unwrap_or_else(|e| Err(format!("spawn_blocking: {e}")));
+                    let connect_result = match connect_result {
+                        // The stop path's disconnectAll owns this link: a newer
+                        // session may already hold the address.
+                        Ok(()) if !generation_is_current(generation) => break,
+                        Ok(()) if !peer_online.load(Ordering::SeqCst) => {
+                            Err("link ended as it connected".to_string())
+                        }
+                        other => other,
+                    };
 
                     match connect_result {
                         Ok(()) => {
-                            let peer_online = Arc::new(AtomicBool::new(true));
-                            android_peripheral::register_peer_online(
-                                addr.clone(),
-                                peer_online.clone(),
-                            );
-
                             let (peer_write_tx, mut peer_write_rx) = mpsc::channel::<Bytes>(64);
                             let peer_writer_key = central_writer_key(addr);
                             let peer_writer = PeerWriterLease::new(peer_write_tx);
@@ -7547,6 +7848,7 @@ pub async fn spawn_ble_peer_interface(
                             });
                         }
                         Err(e) => {
+                            android_peripheral::unregister_peer_online(addr, &peer_online);
                             tracing::warn!(
                                 address = %addr,
                                 error = %e,
@@ -7620,6 +7922,79 @@ mod tests {
                 None => return,
             }
         };
+    }
+
+    #[test]
+    fn a_new_subscriber_gets_a_writer_and_a_departed_one_loses_it() {
+        let keys = [
+            "central:AA".to_string(),
+            super::peripheral_writer_key("BB"),
+            super::peripheral_writer_key("CC"),
+        ];
+        let (add, remove) =
+            super::reconcile_notify_writers(keys.iter(), &["CC".to_string(), "DD".to_string()]);
+        assert_eq!(add, vec!["DD".to_string()]);
+        assert_eq!(remove, vec!["BB".to_string()]);
+        // A central-role writer for the same address is not a notify writer.
+        let (add, remove) = super::reconcile_notify_writers(keys[..1].iter(), &["AA".to_string()]);
+        assert_eq!(add, vec!["AA".to_string()]);
+        assert!(remove.is_empty());
+    }
+
+    #[test]
+    fn notify_outcome_codes_match_the_kotlin_policy() {
+        assert_eq!(
+            super::NotifyOutcome::from_code(0),
+            super::NotifyOutcome::Sent
+        );
+        assert_eq!(
+            super::NotifyOutcome::from_code(1),
+            super::NotifyOutcome::Backpressure
+        );
+        assert_eq!(
+            super::NotifyOutcome::from_code(2),
+            super::NotifyOutcome::Gone
+        );
+        assert_eq!(
+            super::NotifyOutcome::from_code(-1),
+            super::NotifyOutcome::Backpressure
+        );
+    }
+
+    #[test]
+    fn an_attempt_removes_only_its_own_online_flag() {
+        let mut map = HashMap::new();
+        let first = Arc::new(AtomicBool::new(true));
+        let second = Arc::new(AtomicBool::new(true));
+        map.insert("AA".to_string(), second.clone());
+        assert!(!super::remove_flag_if_same(&mut map, "AA", &first));
+        assert!(map.contains_key("AA"));
+        assert!(super::remove_flag_if_same(&mut map, "AA", &second));
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn only_state_on_counts_as_bluetooth_on() {
+        assert_eq!(super::adapter_state_on(12), Some(true));
+        assert_eq!(super::adapter_state_on(10), Some(false));
+        assert_eq!(super::adapter_state_on(13), Some(false));
+        assert_eq!(super::adapter_state_on(11), None);
+        assert_eq!(super::adapter_state_on(-1), None);
+    }
+
+    #[tokio::test]
+    async fn a_full_notify_writer_does_not_block_the_others() {
+        let (slow_tx, _slow_rx) = mpsc::channel::<Bytes>(1);
+        let (fast_tx, mut fast_rx) = mpsc::channel::<Bytes>(4);
+        slow_tx.try_send(Bytes::from_static(b"held")).unwrap();
+        let writers = [
+            super::PeerWriterLease::new(slow_tx),
+            super::PeerWriterLease::new(fast_tx),
+        ];
+        for writer in &writers {
+            let _ = writer.sender.try_send(Bytes::from_static(b"next"));
+        }
+        assert_eq!(fast_rx.recv().await.unwrap(), Bytes::from_static(b"next"));
     }
 
     #[test]
