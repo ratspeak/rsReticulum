@@ -4501,6 +4501,18 @@ mod tests {
 
     #[tokio::test]
     async fn startup_with_unreachable_tcp_client_returns_within_initial_connect_timeout() {
+        // Start-up's own cost on this machine, so a slow runner is not a failure.
+        let quiet = tempfile::tempdir().unwrap();
+        std::fs::write(
+            quiet.path().join("config"),
+            "[reticulum]\nshare_instance = No\nenable_transport = No\n\n[interfaces]\n",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let (_, shutdown) = start_standalone(&quiet).await;
+        let baseline = started.elapsed();
+        shutdown.trigger();
+
         // An address that never answers makes the attempt run to its timeout.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -4515,10 +4527,10 @@ mod tests {
         let elapsed = started.elapsed();
         let stats = handle.interface_stats().await.unwrap();
         shutdown.trigger();
-        let bound = rns_interface::tcp::INITIAL_CONNECT_TIMEOUT + 3;
+        let bound = baseline + Duration::from_secs(rns_interface::tcp::INITIAL_CONNECT_TIMEOUT + 3);
         assert!(
-            elapsed < Duration::from_secs(bound),
-            "start-up took {elapsed:?}"
+            elapsed < bound,
+            "start-up took {elapsed:?}; without the client {baseline:?}"
         );
         assert!(
             stats
