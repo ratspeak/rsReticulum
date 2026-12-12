@@ -298,6 +298,7 @@ pub rns_runtime::interface_factory::InterfaceConfig::TcpServer(rns_interface::tc
 pub rns_runtime::interface_factory::InterfaceConfig::Udp(rns_interface::udp::UdpInterfaceConfig)
 pub enum rns_runtime::interface_factory::InterfaceFactoryError
 pub rns_runtime::interface_factory::InterfaceFactoryError::Disabled(alloc::string::String)
+pub rns_runtime::interface_factory::InterfaceFactoryError::Idle(alloc::string::String)
 pub rns_runtime::interface_factory::InterfaceFactoryError::InvalidValue
 pub rns_runtime::interface_factory::InterfaceFactoryError::InvalidValue::field: alloc::string::String
 pub rns_runtime::interface_factory::InterfaceFactoryError::InvalidValue::message: alloc::string::String

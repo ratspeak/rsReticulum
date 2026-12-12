@@ -22,6 +22,9 @@ pub enum InterfaceFactoryError {
     InvalidValue { field: String, message: String },
     #[error("interface disabled: {0}")]
     Disabled(String),
+    /// Enabled, but configured with nothing to run (upstream runs it idle).
+    #[error("interface has nothing to run: {0}")]
+    Idle(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1658,7 +1661,7 @@ fn synthesize_i2p(
     // Python has neither key and runs the interface idle; nothing to register.
     if !connectable && peers.is_empty() {
         warn!(interface = %name, "I2PInterface has neither connectable nor peers; nothing to do");
-        return Err(InterfaceFactoryError::Disabled(name.to_string()));
+        return Err(InterfaceFactoryError::Idle(name.to_string()));
     }
     // Rust-only keys first, then i2plib's `I2P_SAM_ADDRESS` (i2plib/utils.py).
     let env_address = std::env::var("I2P_SAM_ADDRESS").ok().and_then(|value| {
@@ -3795,7 +3798,7 @@ mod tests {
         // Neither key: upstream runs it idle, so there is nothing to start.
         assert!(matches!(
             synthesize_interface("i2p_defaults", &section),
-            Err(InterfaceFactoryError::Disabled(_))
+            Err(InterfaceFactoryError::Idle(_))
         ));
         section.set("connectable", "yes");
 

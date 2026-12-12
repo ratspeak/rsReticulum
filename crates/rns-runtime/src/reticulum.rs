@@ -11697,6 +11697,7 @@ fn synthesize_interfaces(
             Err(interface_factory::InterfaceFactoryError::Disabled(_)) => {
                 tracing::debug!("interface {name} is disabled");
             }
+            Err(interface_factory::InterfaceFactoryError::Idle(_)) => {}
             Err(e @ interface_factory::InterfaceFactoryError::UnknownType(_)) => {
                 tracing::error!("failed to synthesize interface {name}: {e}");
             }
@@ -16179,6 +16180,20 @@ loglevel = 7
         )
         .unwrap();
         assert!(synthesize_interfaces(&config, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_idle_i2p_section_is_skipped_quietly() {
+        let config =
+            Config::parse("[interfaces]\n[[Idle]]\ntype = I2PInterface\nenabled = yes\n").unwrap();
+        assert!(synthesize_interfaces(&config, None).unwrap().is_empty());
+        let mut failures = Vec::new();
+        assert!(
+            synthesize_interfaces(&config, Some(&mut failures))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]
