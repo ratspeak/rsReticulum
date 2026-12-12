@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.5.2"
+version = "1.5.3"
 edition = "2024"
 license-file = "LICENSE"
 rust-version = "1.89"
@@ -85,12 +85,12 @@ nix = { version = "0.29", features = ["term", "fs"] }
 proptest = "1"
 
 # Workspace crates
-rns-crypto = { path = "crates/rns-crypto", version = "~1.5.2", default-features = false }
-rns-wire = { path = "crates/rns-wire", version = "~1.5.2", default-features = false }
-rns-identity = { path = "crates/rns-identity", version = "~1.5.2" }
-rns-transport = { path = "crates/rns-transport", version = "~1.5.2" }
-rns-link = { path = "crates/rns-link", version = "~1.5.2" }
-rns-protocol = { path = "crates/rns-protocol", version = "~1.5.2" }
-rns-interface = { path = "crates/rns-interface", version = "~1.5.2" }
-rns-runtime = { path = "crates/rns-runtime", version = "~1.5.2" }
-rns-ratkey = { path = "crates/rns-ratkey", version = "~1.5.2" }
+rns-crypto = { path = "crates/rns-crypto", version = "~1.5.3", default-features = false }
+rns-wire = { path = "crates/rns-wire", version = "~1.5.3", default-features = false }
+rns-identity = { path = "crates/rns-identity", version = "~1.5.3" }
+rns-transport = { path = "crates/rns-transport", version = "~1.5.3" }
+rns-link = { path = "crates/rns-link", version = "~1.5.3" }
+rns-protocol = { path = "crates/rns-protocol", version = "~1.5.3" }
+rns-interface = { path = "crates/rns-interface", version = "~1.5.3" }
+rns-runtime = { path = "crates/rns-runtime", version = "~1.5.3" }
+rns-ratkey = { path = "crates/rns-ratkey", version = "~1.5.3" }

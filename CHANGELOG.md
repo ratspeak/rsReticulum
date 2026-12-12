@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.5.3 - 2026-12-11
+
 - Processes starting together share one transport identity: one that found the file published just after it looked no longer overwrites it as unreadable, which left that process with an identity nobody else had.
 - Bluetooth Peer on iPhone and Mac: a link whose server removed or replaced its service (an Android phone turning Bluetooth Peer off and on keeps the radio link up) is ended and reconnected, instead of staying "connected" while every packet sent on it was lost.
 - Bluetooth Peer on Mac: turning it off and on again in the same process brings the GATT server back. macOS reports any second CBPeripheralManager in a process as Unsupported, so the first is kept and reused, as the central's already was; before, the Mac stopped advertising after its first stop until restart. A connect still in flight when its session stops is cancelled, instead of finishing later as a link nothing owns, which made every later connect to that device time out and back off for 5 minutes.
@@ -24,7 +26,7 @@
 - TCP and Backbone interfaces leave socket buffer sizes to the operating system, as Python's TCPInterface does. They pinned them (TCP at 128 KiB, Backbone at 1 MiB with 32 KiB to receive on accepted connections), which turns the kernel's autotuning off and capped each hop at about that much per round trip: a 60 ms hop at about 30 Mbps. Backbone's 32 KiB is a deliberate difference from BackboneInterface.py, which still pins it.
 - Bluetooth Peer speaks only its own service. The Columba compatibility service is gone from every platform's GATT server and from scanning: the two never interoperated (Columba requires an identity handshake and frames every packet), so Columba devices only connected to be dropped. `COLUMBA_*` UUIDs, `PeerProtocol::Columba` and `AdvertisedProtocol::Columba` are removed, and `classify_protocol` takes only the Ratspeak UUID; see the [1.5 migration guide](api/migrations/1.5.md).
 - Bluetooth Peer on Linux and Windows: our notifications to a connected phone are sized to it. Every frame was 244 bytes, which needs an ATT MTU of 247, so a phone at 185 (common on iPhone) lost every packet over about 180 bytes. Windows uses the smallest subscriber's limit; Linux learns each central's MTU from its writes, under the 182-byte ceiling of our own writes. On Linux, a packet sent right behind another is no longer dropped: the notifier was out of its registry while the previous send ran, so the next frame found none.
-- `rnsd-rs --exampleconfig` shows `hop_limiter` in a `[filter]` section, where it takes effect. A `hop_limiter` under `[reticulum]` still has no effect, as in Python Reticulum, and now logs a warning.
+- `rnsd-rs --exampleconfig` shows `hop_limiter` in a `[filter]` section, where it takes effect. A `hop_limiter` under `[reticulum]` still has no effect, as in Python Reticulum, and now logs a warning. Thanks @l5yth and @MysticRyuujin.
 
 ## 1.5.2 - 2026-12-08
 
