@@ -372,9 +372,15 @@ async fn link_never_established_expires_the_path_and_rediscovers_as_upstream() {
         tx.send(TransportMessage::DeregisterDestination { hash: link_id })
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // An expected request may lag on a slow runner; absence can only be shown by waiting.
+        let expect_request = case["rediscovery_queued"] == serde_json::json!(true);
+        let wait = Duration::from_millis(if expect_request { 10_000 } else { 1500 });
+        let deadline = tokio::time::Instant::now() + wait;
         let mut requested = false;
-        while let Ok(frame) = rx.try_recv() {
+        while !requested {
+            let Ok(Some(frame)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                break;
+            };
             let (header, offset) = rns_wire::header::PacketHeader::unpack(&frame).unwrap();
             if header.flags.destination_type == rns_wire::flags::DestinationType::Plain
                 && frame.len() >= offset + 16
