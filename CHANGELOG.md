@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.5.4 - 2026-12-12
+
+- SQLite moves to rusqlite 0.43 (bundled SQLite from libsqlite3-sys 0.40), clearing RUSTSEC-2026-0459 (CVE-2026-119375). `url` 2.5.9 and `zip` 9.0.5 clear RUSTSEC-2026-0592 and RUSTSEC-2026-0548; `anyhow`, `rand`, `rustix` and `tokio` move to versions without their unsoundness advisories. No API or wire changes.
+
 ## 1.5.3 - 2026-12-11
 
 - Processes starting together share one transport identity: one that found the file published just after it looked no longer overwrites it as unreadable, which left that process with an identity nobody else had.
