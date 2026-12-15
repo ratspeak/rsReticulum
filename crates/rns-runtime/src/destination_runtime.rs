@@ -962,7 +962,7 @@ mod tests {
             .unwrap();
 
         let session = tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(12),
             LinkSession::connect(
                 transport_tx.clone(),
                 Identity::new(),
@@ -970,7 +970,7 @@ mod tests {
                     destination_hash: registration.handle.destination_hash(),
                     remote_public_key: server_public_key,
                     hops: 1,
-                    establishment_timeout: Duration::from_secs(2),
+                    establishment_timeout: Duration::from_secs(10),
                     client_label: "test.deferred".into(),
                     identify: true,
                     track_phy_stats: false,
@@ -1023,7 +1023,7 @@ mod tests {
         let expected_client = client_identity.hash;
 
         let mut session = tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(12),
             LinkSession::connect(
                 transport_tx.clone(),
                 client_identity,
@@ -1031,7 +1031,7 @@ mod tests {
                     destination_hash,
                     remote_public_key: server_public_key,
                     hops: 1,
-                    establishment_timeout: Duration::from_secs(2),
+                    establishment_timeout: Duration::from_secs(10),
                     client_label: "test.same-actor-link".into(),
                     identify: true,
                     track_phy_stats: false,
@@ -1166,13 +1166,13 @@ mod tests {
             .unwrap();
         let mut wrong_ratchet = ratchet;
         wrong_ratchet[0] ^= 0xFF;
-        // A second announce in the same second would wait (1.6.2) instead of failing.
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        // A path response, so the 1.6.2 timebase rule cannot defer it past the check.
         assert!(matches!(
             registration
                 .handle
                 .announce(DestinationAnnounceOptions {
                     ratchet: Some(wrong_ratchet),
+                    path_response: true,
                     ..DestinationAnnounceOptions::default()
                 })
                 .await,

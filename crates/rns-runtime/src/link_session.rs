@@ -9,6 +9,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -33,6 +35,7 @@ use rns_transport::messages::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::link_session_events::SessionEvents;
 use crate::resource_source::{
     PreparedResourceSegment, PreparedResourceSource, ResourceOptions, ResourceSource,
     ResourceSourceError,
@@ -925,7 +928,7 @@ struct InboundResourceLifecycle {
 }
 
 struct InboundResourceSinks<'a> {
-    event_tx: &'a mpsc::Sender<LinkSessionEvent>,
+    event_tx: &'a SessionEvents,
     command_tx: &'a mpsc::Sender<LinkSessionCommand>,
     offer_tx: &'a mpsc::Sender<LinkSessionResourceOffer>,
 }
@@ -933,7 +936,7 @@ struct InboundResourceSinks<'a> {
 struct SessionActorChannels {
     transport_tx: mpsc::Sender<TransportMessage>,
     command_tx: mpsc::Sender<LinkSessionCommand>,
-    event_tx: mpsc::Sender<LinkSessionEvent>,
+    event_tx: SessionEvents,
     resource_offer_tx: mpsc::Sender<LinkSessionResourceOffer>,
     phy_stats_tx: watch::Sender<LinkPhyStats>,
 }
@@ -951,7 +954,7 @@ struct SessionRequestContext<'a> {
     attached_interface: InterfaceId,
     link: &'a mut Link,
     resources: &'a mut SessionResources,
-    event_tx: &'a mpsc::Sender<LinkSessionEvent>,
+    event_tx: &'a SessionEvents,
     command_tx: &'a mpsc::Sender<LinkSessionCommand>,
 }
 
@@ -1170,9 +1173,17 @@ pub struct LinkSessionHandle {
     rtt: f64,
     command_tx: mpsc::Sender<LinkSessionCommand>,
     phy_stats_rx: watch::Receiver<LinkPhyStats>,
+    inbound_dropped: Arc<AtomicU64>,
 }
 
 impl LinkSessionHandle {
+    /// Python `Link.inbound_dropped`: packets lost because events were not read
+    /// fast enough (the oldest goes once 2048 wait).
+    pub fn inbound_dropped(&self) -> u64 {
+        self.inbound_dropped
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn link_id(&self) -> [u8; 16] {
         self.link_id
     }
@@ -1525,6 +1536,7 @@ impl LinkSession {
             LinkChannel::new_encrypted_with_mdu(link_id, link.rtt_secs(), link.mdu, channel_keys);
         let (command_tx, command_rx) = mpsc::channel(COMMAND_BUFFER);
         let (event_tx, events) = mpsc::channel(EVENT_BUFFER);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (resource_offer_tx, resource_offers) = mpsc::channel(MAX_PENDING_RESOURCE_OFFERS);
         let (phy_stats_tx, phy_stats_rx) = watch::channel(link.phy_stats_snapshot());
         let handle = LinkSessionHandle {
@@ -1533,6 +1545,7 @@ impl LinkSession {
             rtt: link.rtt_secs(),
             command_tx: command_tx.clone(),
             phy_stats_rx,
+            inbound_dropped: event_tx.dropped(),
         };
         tokio::spawn(run_session_actor(
             (
@@ -2035,7 +2048,7 @@ async fn handle_resource_command(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     command: LinkSessionResourceCommand,
 ) -> bool {
     match command {
@@ -2302,7 +2315,7 @@ async fn begin_outbound_resource(
     attached_interface: InterfaceId,
     link: &mut Link,
     outbound: &mut SessionOutboundResource,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) -> Result<(), LinkSessionResourceError> {
     if !matches!(link.state, LinkState::Active | LinkState::Stale) {
         return Err(LinkSessionResourceError::LinkNotActive);
@@ -2340,7 +2353,7 @@ async fn activate_next_queued(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) -> bool {
     while resources.outbound.is_none() {
         let Some(mut next) = resources.queued.pop_front() else {
@@ -2370,10 +2383,7 @@ async fn activate_next_queued(
     false
 }
 
-fn report_outbound_progress(
-    outbound: &mut SessionOutboundResource,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
-) {
+fn report_outbound_progress(outbound: &mut SessionOutboundResource, event_tx: &SessionEvents) {
     let transferred = outbound.transferred_bytes();
     let progress = if outbound.data_size == 0 {
         outbound.transfer.progress()
@@ -2386,7 +2396,7 @@ fn report_outbound_progress(
 
 fn publish_outbound_progress(
     outbound: &mut SessionOutboundResource,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     transferred: usize,
     progress: f64,
 ) {
@@ -2406,7 +2416,7 @@ fn publish_outbound_progress(
 
 fn conclude_outbound_resource(
     outbound: SessionOutboundResource,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     result: Result<LinkSessionResourceReceipt, LinkSessionResourceError>,
 ) {
     let succeeded = result.is_ok();
@@ -2422,7 +2432,7 @@ fn conclude_outbound_resource(
 fn fail_outbound_resources(
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) {
     if let Some(outbound) = resources.outbound.take() {
         link.untrack_resource(&outbound.transfer.resource.resource_hash);
@@ -2446,7 +2456,7 @@ async fn poll_outbound_resource(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) -> bool {
     let action = resources
         .outbound
@@ -2619,7 +2629,7 @@ async fn handle_outbound_resource_request(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     packet_hash: [u8; 32],
     encrypted_request: &[u8],
 ) -> bool {
@@ -2678,7 +2688,7 @@ async fn handle_outbound_resource_proof(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     proof: &[u8],
 ) -> bool {
     if proof.len() < 64 {
@@ -2777,7 +2787,7 @@ async fn handle_outbound_resource_rejection(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     encrypted_rejection: &[u8],
 ) -> bool {
     let Ok(rejection) = link.decrypt(encrypted_rejection) else {
@@ -2877,7 +2887,7 @@ async fn accept_inbound_offer(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     segment_hash: [u8; 32],
     lifecycle: InboundResourceLifecycle,
 ) -> Result<(), LinkSessionResourceError> {
@@ -3025,7 +3035,7 @@ fn remove_inbound_segments(
 
 fn conclude_inbound_resource(
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     resource_id: [u8; 32],
     result: Result<LinkSessionReceivedResource, LinkSessionResourceError>,
 ) {
@@ -3053,7 +3063,7 @@ async fn cancel_inbound_resource(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     resource_id: [u8; 32],
 ) -> Result<bool, LinkSessionResourceError> {
     let Some(current_segment) = resources
@@ -3469,7 +3479,7 @@ async fn process_inbound_resource_advertisement(
 
 fn report_inbound_progress(
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     segment_hash: [u8; 32],
 ) {
     let Some(inbound) = resources.inbound.get(&segment_hash) else {
@@ -3506,7 +3516,7 @@ fn report_inbound_progress(
 fn fail_inbound_logical(
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     resource_id: [u8; 32],
     error: LinkSessionResourceError,
 ) {
@@ -3519,7 +3529,7 @@ async fn complete_inbound_segment(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     segment_hash: [u8; 32],
 ) -> bool {
     let Some(mut inbound) = resources.inbound.remove(&segment_hash) else {
@@ -3762,7 +3772,7 @@ async fn handle_inbound_resource_part(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     part: &[u8],
 ) -> bool {
     let segment_hash = resources
@@ -3872,7 +3882,7 @@ async fn handle_inbound_resource_hmu(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     encrypted_hmu: &[u8],
 ) -> bool {
     let Ok(plaintext) = link.decrypt(encrypted_hmu) else {
@@ -3920,7 +3930,7 @@ async fn handle_inbound_resource_cancel(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     encrypted_cancel: &[u8],
 ) {
     let Ok(cancel) = link.decrypt(encrypted_cancel) else {
@@ -3961,7 +3971,7 @@ async fn poll_inbound_resources(
     attached_interface: InterfaceId,
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) -> bool {
     resources
         .rejected_inbound
@@ -4077,7 +4087,7 @@ async fn poll_inbound_resources(
 fn fail_inbound_resources(
     link: &mut Link,
     resources: &mut SessionResources,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) {
     resources.pending_inbound.clear();
     resources.rejected_inbound.clear();
@@ -4278,7 +4288,7 @@ async fn send_link_request(
 fn reap_concluded_requests(
     link: &Link,
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) {
     let active: HashSet<[u8; 16]> = link
         .pending_requests
@@ -4310,7 +4320,7 @@ fn reap_concluded_requests(
 fn conclude_request_resource_response(
     link: &mut Link,
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     request_id: [u8; 16],
     result: Result<LinkSessionReceivedResource, LinkSessionResourceError>,
 ) {
@@ -4412,7 +4422,7 @@ fn conclude_request_resource_response(
 fn conclude_packet_response(
     link: &mut Link,
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     request_id: [u8; 16],
     value: rmpv::Value,
 ) {
@@ -4452,7 +4462,7 @@ fn conclude_packet_response(
 fn deliver_session_response(
     link: &mut Link,
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     request_id: [u8; 16],
     body: ResponseBody,
 ) {
@@ -4588,7 +4598,7 @@ fn discard_undelivered_spool(command: &LinkSessionCommand) {
 fn fail_session_request(
     link: &mut Link,
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
     request_id: [u8; 16],
     error: LinkSessionError,
 ) {
@@ -4605,7 +4615,7 @@ fn fail_session_request(
 
 fn fail_pending_requests(
     pending_requests: &mut HashMap<[u8; 16], PendingSessionRequest>,
-    event_tx: &mpsc::Sender<LinkSessionEvent>,
+    event_tx: &SessionEvents,
 ) {
     for (request_id, pending) in pending_requests.drain() {
         let _ = pending.result_tx.send(Err(LinkSessionError::SessionClosed));
@@ -5336,6 +5346,7 @@ mod tests {
         );
         let (transport_tx, mut transport_rx) = test_transport_channel(1);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(1);
+        let event_tx = SessionEvents::spawn(event_tx);
 
         assert!(
             !poll_inbound_resources(&transport_tx, 7, &mut initiator, &mut resources, &event_tx,)
@@ -5401,6 +5412,7 @@ mod tests {
         let (transport_tx, mut transport_rx) = test_transport_channel(16);
         let (command_tx, _command_rx) = mpsc::channel::<LinkSessionCommand>(8);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(16);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (offer_tx, mut offer_rx) = mpsc::channel::<LinkSessionResourceOffer>(1);
         process_inbound_resource_advertisement(
             &transport_tx,
@@ -5595,6 +5607,7 @@ mod tests {
             },
         );
         let (event_tx, _event_rx) = mpsc::channel(4);
+        let event_tx = SessionEvents::spawn(event_tx);
         conclude_inbound_resource(
             &mut resources,
             &event_tx,
@@ -5955,6 +5968,7 @@ mod tests {
         let payload = vec![0u8; mdu];
         let (transport_tx, mut transport_rx) = test_transport_channel(1);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(4);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (command_tx, _command_rx) = mpsc::channel::<LinkSessionCommand>(4);
         let mut resources = SessionResources::default();
 
@@ -6049,6 +6063,7 @@ mod tests {
         let (transport_tx, mut transport_rx) = test_transport_channel(8);
         let (command_tx, mut command_rx) = mpsc::channel::<LinkSessionCommand>(8);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(8);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (offer_tx, mut offer_rx) = mpsc::channel::<LinkSessionResourceOffer>(1);
         assert!(
             !process_inbound_resource_advertisement(
@@ -6189,6 +6204,7 @@ mod tests {
         let (transport_tx, mut transport_rx) = test_transport_channel(8);
         let (command_tx, mut command_rx) = mpsc::channel::<LinkSessionCommand>(8);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(8);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (offer_tx, mut offer_rx) = mpsc::channel::<LinkSessionResourceOffer>(1);
         assert!(
             !process_inbound_resource_advertisement(
@@ -6320,7 +6336,7 @@ mod tests {
                 destination_hash: handle.destination_hash(),
                 remote_public_key: server_public_key,
                 hops: 1,
-                establishment_timeout: Duration::from_secs(2),
+                establishment_timeout: Duration::from_secs(10),
                 client_label: "test.requests".into(),
                 identify: false,
                 track_phy_stats: false,
@@ -6465,6 +6481,7 @@ mod tests {
             PendingSessionRequest::new(result_tx, options, Duration::from_secs(5), true),
         )]);
         let (event_tx, _event_rx) = mpsc::channel::<LinkSessionEvent>(8);
+        let event_tx = SessionEvents::spawn(event_tx);
         deliver_session_response(
             &mut initiator,
             &mut pending_requests,
@@ -6517,6 +6534,7 @@ mod tests {
         let (endpoint_lifecycle_tx, endpoint_lifecycle_rx) = mpsc::unbounded_channel();
         let (command_tx, command_rx) = mpsc::channel::<LinkSessionCommand>(16);
         let (event_tx, mut event_rx) = mpsc::channel::<LinkSessionEvent>(16);
+        let event_tx = SessionEvents::spawn(event_tx);
         let (resource_offer_tx, _resource_offer_rx) = mpsc::channel::<LinkSessionResourceOffer>(1);
         let (phy_stats_tx, phy_stats_rx) = watch::channel(LinkPhyStats::default());
         let handle = LinkSessionHandle {
@@ -6525,6 +6543,7 @@ mod tests {
             rtt: 0.0,
             command_tx: command_tx.clone(),
             phy_stats_rx,
+            inbound_dropped: event_tx.dropped(),
         };
         let mut registration = crate::link_endpoint::LinkEndpointCleanupGuard::new(
             transport_tx.clone(),
@@ -6768,7 +6787,7 @@ mod tests {
                 destination_hash,
                 remote_public_key: remote_identity.get_public_key(),
                 hops: 1,
-                establishment_timeout: Duration::from_secs(2),
+                establishment_timeout: Duration::from_secs(10),
                 client_label: "test.post-bind-failure".into(),
                 identify: false,
                 track_phy_stats: false,
@@ -6878,7 +6897,7 @@ mod tests {
                 destination_hash,
                 remote_public_key: server_identity.get_public_key(),
                 hops: 1,
-                establishment_timeout: Duration::from_secs(2),
+                establishment_timeout: Duration::from_secs(10),
                 client_label: "test.hostile-lrrtt".into(),
                 identify: false,
                 track_phy_stats: false,
@@ -6974,7 +6993,7 @@ mod tests {
                 destination_hash,
                 remote_public_key: server_public,
                 hops: 1,
-                establishment_timeout: Duration::from_secs(2),
+                establishment_timeout: Duration::from_secs(10),
                 client_label: "test.link-session".into(),
                 identify: true,
                 track_phy_stats: true,

@@ -801,6 +801,7 @@ pub fn rns_runtime::link_manager::LinkManager::get_backchannel_link(&self, &[u8;
 pub fn rns_runtime::link_manager::LinkManager::get_channel(&mut self, &[u8; 16]) -> core::option::Option<&mut rns_protocol::channel::LinkChannel>
 pub fn rns_runtime::link_manager::LinkManager::get_link(&self, &[u8; 16]) -> core::option::Option<&rns_link::link::Link>
 pub fn rns_runtime::link_manager::LinkManager::get_link_mut(&mut self, &[u8; 16]) -> core::option::Option<&mut rns_link::link::Link>
+pub fn rns_runtime::link_manager::LinkManager::inbound_packets_dropped(&self, &[u8; 16]) -> u64
 pub fn rns_runtime::link_manager::LinkManager::link_identities_handle(&self) -> alloc::sync::Arc<std::sync::poison::mutex::Mutex<std::collections::hash::map::HashMap<[u8; 16], [u8; 16]>>>
 pub fn rns_runtime::link_manager::LinkManager::link_interface(&self, &[u8; 16]) -> core::option::Option<rns_transport::messages::InterfaceId>
 pub fn rns_runtime::link_manager::LinkManager::new(tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, tokio::sync::mpsc::bounded::Receiver<rns_transport::link_messages::DestinationEvent>, [u8; 16], core::option::Option<rns_crypto::ed25519::Ed25519PrivateKey>) -> Self
@@ -1029,6 +1030,7 @@ pub struct rns_runtime::link_session::LinkSessionHandle
 impl rns_runtime::link_session::LinkSessionHandle
 pub fn rns_runtime::link_session::LinkSessionHandle::channel(&self) -> rns_runtime::link_session::LinkSessionChannelHandle
 pub async fn rns_runtime::link_session::LinkSessionHandle::close(&self)
+pub fn rns_runtime::link_session::LinkSessionHandle::inbound_dropped(&self) -> u64
 pub fn rns_runtime::link_session::LinkSessionHandle::link_id(&self) -> [u8; 16]
 pub fn rns_runtime::link_session::LinkSessionHandle::mdu(&self) -> usize
 pub fn rns_runtime::link_session::LinkSessionHandle::phy_stats(&self) -> rns_link::link::LinkPhyStats
@@ -1521,6 +1523,7 @@ pub struct rns_runtime::prelude::LinkSessionHandle
 impl rns_runtime::link_session::LinkSessionHandle
 pub fn rns_runtime::link_session::LinkSessionHandle::channel(&self) -> rns_runtime::link_session::LinkSessionChannelHandle
 pub async fn rns_runtime::link_session::LinkSessionHandle::close(&self)
+pub fn rns_runtime::link_session::LinkSessionHandle::inbound_dropped(&self) -> u64
 pub fn rns_runtime::link_session::LinkSessionHandle::link_id(&self) -> [u8; 16]
 pub fn rns_runtime::link_session::LinkSessionHandle::mdu(&self) -> usize
 pub fn rns_runtime::link_session::LinkSessionHandle::phy_stats(&self) -> rns_link::link::LinkPhyStats

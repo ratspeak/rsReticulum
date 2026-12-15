@@ -258,6 +258,8 @@ struct ActiveLink {
     /// Files of inbound Resources above the in-memory limit, keyed by logical
     /// hash. Dropping an entry removes its partial file.
     inbound_spools: HashMap<[u8; 32], ResourceSpool>,
+    /// The Link's packet callback, moved onto its own thread at the first packet.
+    packet_delivery: Option<crate::link_packet_delivery::PacketDelivery>,
 }
 
 struct PendingResponderEndpointBind {
@@ -1795,18 +1797,31 @@ impl LinkManager {
             active.link.record_tx(proof.len());
         }
         // Delivery is independent of signing/staging success.
-        if let Some(callback) = &active.link.packet_callback {
-            callback(&plaintext);
+        if active.packet_delivery.is_none()
+            && let Some(callback) = active.link.packet_callback.take()
+        {
+            match crate::link_packet_delivery::PacketDelivery::spawn(callback) {
+                Ok(delivery) => active.packet_delivery = Some(delivery),
+                Err(error) => tracing::error!(%error, "cannot start the link packet callback"),
+            }
+        }
+        if let Some(delivery) = &active.packet_delivery {
+            delivery.push(plaintext.clone());
         }
         if let Some(tx) = &self.inbound_link_packet_tx {
-            let _ = tx.try_send(InboundLinkPacket::new(
-                plaintext,
-                link_id,
-                self.destination_hash,
-                packet_hash,
-                role,
-                None,
-            ));
+            if tx
+                .try_send(InboundLinkPacket::new(
+                    plaintext,
+                    link_id,
+                    self.destination_hash,
+                    packet_hash,
+                    role,
+                    None,
+                ))
+                .is_err()
+            {
+                self.inbound_packet_overloads = self.inbound_packet_overloads.saturating_add(1);
+            }
         } else if let Some(tx) = &self.link_packet_tx {
             let _ = tx.send((plaintext, link_id));
         }
@@ -2935,6 +2950,15 @@ impl LinkManager {
         self.releasing_deferred_announce = false;
     }
 
+    /// Python `Link.inbound_dropped`: packets the Link's packet callback did not
+    /// take in time (the oldest goes once 2048 wait).
+    pub fn inbound_packets_dropped(&self, link_id: &[u8; 16]) -> u64 {
+        self.active_links
+            .get(link_id)
+            .and_then(|active| active.packet_delivery.as_ref())
+            .map_or(0, crate::link_packet_delivery::PacketDelivery::dropped)
+    }
+
     fn send_destination_announce(
         &mut self,
         request: AnnounceRequest,
@@ -3697,6 +3721,7 @@ impl LinkManager {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -9399,6 +9424,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -9476,6 +9502,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         own_test_endpoint(&mut lm, link_id);
@@ -9716,6 +9743,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         own_test_endpoint(&mut lm, link_id);
@@ -9772,6 +9800,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -10479,6 +10508,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -10538,6 +10568,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -10605,6 +10636,7 @@ mod tests {
                     inbound_split_resources: HashMap::new(),
                     segment_routing: HashMap::new(),
                     inbound_spools: HashMap::new(),
+                    packet_delivery: None,
                 },
             );
 
@@ -10721,6 +10753,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -10798,6 +10831,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -11009,6 +11043,7 @@ mod tests {
             inbound_split_resources: HashMap::new(),
             segment_routing: HashMap::new(),
             inbound_spools: HashMap::new(),
+            packet_delivery: None,
         }
     }
 
@@ -12433,6 +12468,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         manager.set_link_endpoint_dispatch_handle(dispatch.clone());
@@ -12523,6 +12559,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         manager.set_link_endpoint_dispatch_handle(dispatch.clone());
@@ -12681,6 +12718,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         own_test_endpoint(&mut manager, link_id);
@@ -12766,6 +12804,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -12975,6 +13014,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13166,6 +13206,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13266,6 +13307,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13360,6 +13402,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13391,6 +13434,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         lm.get_channel(&link_id)
@@ -13431,6 +13475,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             }
         }
 
@@ -13545,6 +13590,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13621,6 +13667,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13694,6 +13741,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13753,6 +13801,7 @@ mod tests {
             inbound_split_resources: HashMap::new(),
             segment_routing: HashMap::new(),
             inbound_spools: HashMap::new(),
+            packet_delivery: None,
         };
 
         assert!(LinkManager::send_resource_action(
@@ -13881,6 +13930,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13954,6 +14004,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -13994,6 +14045,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -14068,6 +14120,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -14336,6 +14389,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         let receipt = manager
@@ -14828,6 +14882,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -14887,6 +14942,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -14934,6 +14990,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15025,6 +15082,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15107,6 +15165,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15178,6 +15237,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15227,6 +15287,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15307,6 +15368,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15506,6 +15568,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -15655,6 +15718,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         let mut lm = Some(lm);
@@ -15952,6 +16016,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         let (completion_tx, mut completion_rx) = mpsc::channel(1);
@@ -16036,6 +16101,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -16138,6 +16204,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -16202,6 +16269,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         manager.set_resource_strategy(ResourceStrategy::AcceptApp);
@@ -16406,6 +16474,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         manager.set_resource_strategy(ResourceStrategy::AcceptApp);
@@ -16479,6 +16548,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         let (accounting_tx, mut accounting_rx) = mpsc::unbounded_channel();
@@ -16586,6 +16656,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -16743,6 +16814,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         let (completion_tx, mut completion_rx) = mpsc::channel(1);
@@ -16827,6 +16899,7 @@ mod tests {
                 )]),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
         manager.active_inbound_lifecycles.insert(
@@ -17036,6 +17109,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
@@ -17178,6 +17252,7 @@ mod tests {
                 inbound_split_resources: HashMap::new(),
                 segment_routing: HashMap::new(),
                 inbound_spools: HashMap::new(),
+                packet_delivery: None,
             },
         );
 
