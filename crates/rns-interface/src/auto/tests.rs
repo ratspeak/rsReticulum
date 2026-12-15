@@ -392,3 +392,13 @@ mod loopback_nic {
         assert!(shared.core().echo_received("lo"));
     }
 }
+
+#[test]
+fn background_beacons_are_not_carrier_loss_and_foreground_matches_python() {
+    // Python's 6.5 s at its 1.6 s beacons; four beacons' worth at the 8 s background ones.
+    assert_eq!(echo_timeout(BEACON_INTERVAL), MCAST_ECHO_TIMEOUT);
+    assert_eq!(echo_timeout(BEACON_INTERVAL_BG), 32.5);
+    assert!(echo_timeout(BEACON_INTERVAL_BG) > BEACON_INTERVAL_BG + PEER_JOB_INTERVAL);
+    // Never shorter than Python's.
+    assert_eq!(echo_timeout(0.5), MCAST_ECHO_TIMEOUT);
+}

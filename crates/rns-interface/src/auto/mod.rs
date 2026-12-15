@@ -44,6 +44,13 @@ pub const UNICAST_DISCOVERY_PORT: u16 = DISCOVERY_PORT + 1;
 pub const REVERSE_PEERING_INTERVAL: f64 = BEACON_INTERVAL * 3.25;
 pub const PEER_JOB_INTERVAL: f64 = 4.0;
 pub const MCAST_ECHO_TIMEOUT: f64 = 6.5;
+
+/// The echo timeout for beacons `gap` seconds apart: `MCAST_ECHO_TIMEOUT` at
+/// `BEACON_INTERVAL`, as Python, and as many beacons' worth when `mobile-throttle`
+/// spaces them out in the background, so slow beacons never read as carrier loss.
+pub(crate) fn echo_timeout(gap: f64) -> f64 {
+    MCAST_ECHO_TIMEOUT * (gap / BEACON_INTERVAL).max(1.0)
+}
 pub const MULTI_IF_DEQUE_LEN: usize = 48;
 pub const MULTI_IF_DEQUE_TTL: f64 = 0.75;
 pub const BITRATE_GUESS: u64 = 10_000_000;
@@ -500,6 +507,9 @@ struct Shared {
     handle_tx: mpsc::Sender<InterfaceHandle>,
     outbound: Arc<UdpSocket>,
     is_foreground: Arc<AtomicBool>,
+    /// The gap the beacon loops are sleeping out (f64 bits), for the echo timeout:
+    /// after a return to the foreground the slower beacon already scheduled still counts.
+    beacon_gap: AtomicU64,
 }
 
 impl std::fmt::Display for Shared {
@@ -550,6 +560,7 @@ impl Shared {
             handle_tx,
             outbound: Arc::new(outbound),
             is_foreground,
+            beacon_gap: AtomicU64::new(BEACON_INTERVAL.to_bits()),
         }
     }
 
@@ -732,7 +743,9 @@ impl Shared {
                     e
                 );
             }
-            tokio::time::sleep(std::time::Duration::from_secs_f64(self.beacon_interval())).await;
+            let gap = self.beacon_interval();
+            self.beacon_gap.store(gap.to_bits(), Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_secs_f64(gap)).await;
         }
     }
 
@@ -994,11 +1007,12 @@ impl Shared {
     }
 
     fn check_echoes(&self, now: Instant) {
+        let timeout = echo_timeout(f64::from_bits(self.beacon_gap.load(Ordering::Relaxed)));
         let mut core = self.core();
         for ifname in core.adopted_ifnames() {
             let timed_out = core
                 .last_echo(&ifname)
-                .is_none_or(|t| now.duration_since(t).as_secs_f64() > MCAST_ECHO_TIMEOUT);
+                .is_none_or(|t| now.duration_since(t).as_secs_f64() > timeout);
             let previous = core.set_timed_out(&ifname, timed_out);
             if timed_out && previous == Some(false) {
                 tracing::warn!("Multicast echo timeout for {}. Carrier lost.", ifname);
@@ -1011,7 +1025,7 @@ impl Shared {
                     ifname: ifname.clone(),
                     ok: !timed_out,
                     reason: if timed_out {
-                        format!("no multicast echo for more than {MCAST_ECHO_TIMEOUT}s")
+                        format!("no multicast echo for more than {timeout}s")
                     } else {
                         "multicast echo within timeout".to_string()
                     },
