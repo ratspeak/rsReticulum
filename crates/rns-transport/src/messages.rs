@@ -1598,6 +1598,18 @@ pub struct TrafficTotalsRpcEntry {
     pub active_link_count: u64,
     pub path_count: u64,
     pub unused_path_count: u64,
+    /// Announces dropped while stamps are enforced: without a stamp, or with
+    /// one below the receiving interface's destination cost. Rust-only.
+    pub announces_dropped_no_stamp: u64,
+    pub announces_dropped_low_stamp: u64,
+    /// Path requests dropped while stamps are enforced: without a stamp, or
+    /// with one that does not meet the interface's path request cost.
+    pub path_requests_dropped_no_stamp: u64,
+    pub path_requests_dropped_low_stamp: u64,
+    /// Link requests this process refused for a stamp below the destination's
+    /// link cost. Counted by the runtime's link managers and filled in by its
+    /// queries; the actor alone reports 0.
+    pub link_requests_refused_low_stamp: u64,
 }
 
 /// Announce-rate state: rate is announces per second; timestamps, `last` and

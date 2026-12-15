@@ -3600,6 +3600,7 @@ impl LinkManager {
                     cost,
                     "link request rejected — insufficient link request stamp value"
                 );
+                crate::stamp_events::count_link_request_refused();
                 return;
             }
         }
@@ -9930,6 +9931,42 @@ mod tests {
 
         assert_eq!(manager.active_link_count(), 0);
         assert_eq!(manager.destination().unwrap().link_count(), 0);
+    }
+
+    #[test]
+    fn a_request_below_the_link_cost_is_refused_and_counted() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_exclusive(
+            rns_transport::stamps::StampPolicy::default(),
+            None,
+        );
+        let destination_hash = [0xD5; 16];
+        let (transport_tx, _transport_rx) = mpsc::channel(16);
+        let (_event_tx, event_rx) = mpsc::channel(16);
+        let mut manager = LinkManager::new(
+            transport_tx,
+            event_rx,
+            destination_hash,
+            Some(Ed25519PrivateKey::generate()),
+        );
+        let request_data = std::iter::repeat_with(|| {
+            Link::new_initiator_with_keys(
+                destination_hash,
+                1,
+                rns_link::handshake::EphemeralKeys::generate(),
+                rns_wire::constants::MTU as u32,
+            )
+            .1
+        })
+        .find(|request| {
+            !rns_link::stamp::link_request_stamp_valid(&destination_hash, request, 12.5)
+        })
+        .unwrap();
+        let before = crate::stamp_events::link_requests_refused_low_stamp();
+
+        manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 1);
+
+        assert_eq!(manager.active_link_count(), 0);
+        assert!(crate::stamp_events::link_requests_refused_low_stamp() > before);
     }
 
     #[test]

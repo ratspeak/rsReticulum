@@ -601,7 +601,9 @@ impl TransportActor {
             hop_limiter: PATHFINDER_M,
             blackholed_snapshot: Arc::new(std::sync::RwLock::new(HashSet::new())),
             announce_validation: crate::announce_validation::AnnounceValidationCache::new(),
-            pr_stamper: crate::pr_stamper::PathRequestStamper::new(),
+            pr_stamper: crate::pr_stamper::PathRequestStamper::with_events(
+                options.stamp_events.clone(),
+            ),
             is_shared_instance: false,
             shared_instance_client_mode: false,
             storage_dir: None,

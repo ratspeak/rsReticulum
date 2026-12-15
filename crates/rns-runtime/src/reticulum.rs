@@ -1387,6 +1387,16 @@ impl ReticulumHandle {
         self.interface_detaches.subscribe()
     }
 
+    /// Stamp work as it happens: destination, link request and path request
+    /// stamps, and announces held for a stamp. The stamp workers serve the
+    /// whole process, so this reports every instance in it; the first
+    /// subscriber also gets events made before it.
+    pub fn subscribe_stamp_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::stamp_events::StampEvent> {
+        crate::stamp_events::subscribe()
+    }
+
     /// Last authenticated shared-client state. Generic automatic clients do
     /// not opt into this policy and return `None`.
     pub fn shared_instance_state(&self) -> Option<SharedInstanceState> {
@@ -1842,10 +1852,14 @@ impl ReticulumHandle {
             send_elapsed = Some(started.elapsed());
             rx.await.map_err(|_| ControlError::ChannelClosed)
         };
-        let result = match tokio::time::timeout(timeout, transaction).await {
+        let mut result = match tokio::time::timeout(timeout, transaction).await {
             Ok(result) => result,
             Err(_) => Err(ControlError::Timeout(timeout)),
         };
+        if let Ok(TransportQueryResponse::TrafficTotals(totals)) = &mut result {
+            totals.link_requests_refused_low_stamp =
+                crate::stamp_events::link_requests_refused_low_stamp();
+        }
         let total = started.elapsed();
         if result.is_err() || total > Duration::from_millis(1000) {
             tracing::warn!(
@@ -4209,6 +4223,7 @@ pub async fn init_with_policy_holding(
     if rc.local_hops_delta {
         actor_options.local_hops_delta = generate_local_hops_delta();
     }
+    actor_options.stamp_events = Some(crate::stamp_events::sender());
     let (mut actor, transport_tx) = rns_transport::actor::TransportActor::new_with_options(
         4096,
         rc.hashlist_maxsize,
@@ -14370,6 +14385,35 @@ loglevel = 7
             shared_instance_status: None,
             started_at: std::time::Instant::now(),
         }
+    }
+
+    #[tokio::test]
+    async fn traffic_totals_carry_the_link_requests_refused_for_a_low_stamp() {
+        let (transport_tx, mut transport_rx) = mpsc::channel::<TransportMessage>(1);
+        let responder = tokio::spawn(async move {
+            let Some(TransportMessage::Rpc {
+                query: TransportQuery::GetTrafficTotals,
+                response_tx,
+            }) = transport_rx.recv().await
+            else {
+                panic!("expected a traffic totals query");
+            };
+            let mut totals = rns_transport::messages::TrafficTotalsRpcEntry::default();
+            totals.announces_dropped_no_stamp = 3;
+            let _ = response_tx.send(TransportQueryResponse::TrafficTotals(totals));
+        });
+        crate::stamp_events::count_link_request_refused();
+        let mut handle = dummy_handle();
+        handle.transport_tx = transport_tx;
+        let Ok(TransportQueryResponse::TrafficTotals(totals)) = handle
+            .query_control_result(TransportQuery::GetTrafficTotals)
+            .await
+        else {
+            panic!("traffic totals");
+        };
+        responder.await.unwrap();
+        assert_eq!(totals.announces_dropped_no_stamp, 3);
+        assert!(totals.link_requests_refused_low_stamp >= 1);
     }
 
     #[tokio::test]

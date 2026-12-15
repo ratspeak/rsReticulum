@@ -9,10 +9,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rns_identity::stamps::{NETWORK_STAMP_SIZE, StampControl, generate_stamp};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::messages::InterfaceId;
-use crate::stamps::STAMPER_PR_QUEUE_LENGTH;
+use crate::stamps::{STAMPER_PR_QUEUE_LENGTH, StampEvent};
 
 /// Python `pr_stamp_cache_max`.
 pub const PR_STAMP_CACHE_MAX: usize = 256;
@@ -106,6 +106,7 @@ struct Shared {
     cancel: Arc<AtomicBool>,
     /// Read by the actor before enqueueing and by the worker before generating.
     cache: Mutex<StampCache>,
+    events: Option<broadcast::Sender<StampEvent>>,
 }
 
 /// The actor's handle: queue, worker thread and generated-stamp cache.
@@ -136,6 +137,11 @@ pub struct QueueFull;
 
 impl PathRequestStamper {
     pub fn new() -> Self {
+        Self::with_events(None)
+    }
+
+    /// A stamper that reports each generation to `events`.
+    pub fn with_events(events: Option<broadcast::Sender<StampEvent>>) -> Self {
         let (results_tx, results_rx) = mpsc::unbounded_channel();
         Self {
             shared: Arc::new(Shared {
@@ -143,6 +149,7 @@ impl PathRequestStamper {
                 ready: Condvar::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 cache: Mutex::new(StampCache::default()),
+                events,
             }),
             results_tx,
             results_rx,
@@ -258,15 +265,35 @@ fn worker(shared: Arc<Shared>, results_tx: mpsc::UnboundedSender<PathRequestStam
                 .and_then(|timeout| Instant::now().checked_add(timeout)),
             threads,
         };
-        let stamp: Option<PathRequestStamp> =
-            match generate_stamp(&material, job.value, 0, NETWORK_STAMP_SIZE, &ctl) {
-                Ok(Some((stamp, _))) => stamp.try_into().ok(),
-                Ok(None) => None,
-                Err(e) => {
-                    tracing::error!(error = %e, "path request stamp generation failed");
-                    None
-                }
-            };
+        let started = Instant::now();
+        let result = generate_stamp(&material, job.value, 0, NETWORK_STAMP_SIZE, &ctl);
+        let destination_hash = job.destination_hash;
+        let elapsed = started.elapsed();
+        let event = match &result {
+            Ok(Some((_, value))) => Some(StampEvent::PathRequestStampGenerated {
+                destination_hash,
+                value: *value,
+                elapsed,
+            }),
+            Ok(None) if !shared.cancel.load(Ordering::Relaxed) => {
+                Some(StampEvent::PathRequestStampTimedOut {
+                    destination_hash,
+                    elapsed,
+                })
+            }
+            Ok(None) => None,
+            Err(e) => {
+                tracing::error!(error = %e, "path request stamp generation failed");
+                None
+            }
+        };
+        if let (Some(events), Some(event)) = (&shared.events, event) {
+            let _ = events.send(event);
+        }
+        let stamp: Option<PathRequestStamp> = result
+            .ok()
+            .flatten()
+            .and_then(|(stamp, _)| stamp.try_into().ok());
         if let Some(stamp) = stamp {
             shared
                 .cache
@@ -300,7 +327,8 @@ mod tests {
 
     #[tokio::test]
     async fn generated_stamp_meets_the_requested_value() {
-        let mut stamper = PathRequestStamper::new();
+        let (events, mut rx) = broadcast::channel(4);
+        let mut stamper = PathRequestStamper::with_events(Some(events));
         stamper
             .enqueue(job(1, PathRequestTarget::AllExcept(None), 6.0))
             .unwrap();
@@ -310,11 +338,22 @@ mod tests {
             .unwrap();
         let stamp = result.stamp.expect("stamp generated");
         assert!(rns_identity::stamps::stamp_valid(&stamp, 6.0, &result.job.material()).unwrap());
+        let Ok(StampEvent::PathRequestStampGenerated {
+            destination_hash,
+            value,
+            ..
+        }) = rx.try_recv()
+        else {
+            panic!("a generated stamp is reported");
+        };
+        assert_eq!(destination_hash, [1; 16]);
+        assert!(value >= 6.0);
     }
 
     #[tokio::test]
     async fn generation_past_the_timeout_returns_no_stamp() {
-        let mut stamper = PathRequestStamper::new();
+        let (events, mut rx) = broadcast::channel(4);
+        let mut stamper = PathRequestStamper::with_events(Some(events));
         let mut slow = job(1, PathRequestTarget::Interface(3), 60.0);
         slow.timeout = 0.05;
         stamper.enqueue(slow).unwrap();
@@ -323,6 +362,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(result.stamp.is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(StampEvent::PathRequestStampTimedOut { destination_hash, .. })
+                if destination_hash == [1; 16]
+        ));
     }
 
     #[test]

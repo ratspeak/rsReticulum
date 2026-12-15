@@ -892,6 +892,15 @@ impl Default for TrafficCount {
 
 use crate::messages::TrafficTotalsRpcEntry;
 
+/// An announce or path request dropped for a missing or low stamp.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum StampDrop {
+    AnnounceMissing,
+    AnnounceLow,
+    PathRequestMissing,
+    PathRequestLow,
+}
+
 impl TransportActor {
     /// Python `Interface.received_announce` and siblings: count on the
     /// interface, then the bytes and a frequency sample on its parent
@@ -956,6 +965,17 @@ impl TransportActor {
         if let Some(parent) = parent_id.and_then(|parent| self.interfaces.get_mut(&parent)) {
             parent.ingress.filtered_announce();
         }
+    }
+
+    pub(super) fn count_stamp_drop(&mut self, drop: StampDrop) {
+        let totals = &mut self.traffic_count.totals;
+        let counter = match drop {
+            StampDrop::AnnounceMissing => &mut totals.announces_dropped_no_stamp,
+            StampDrop::AnnounceLow => &mut totals.announces_dropped_low_stamp,
+            StampDrop::PathRequestMissing => &mut totals.path_requests_dropped_no_stamp,
+            StampDrop::PathRequestLow => &mut totals.path_requests_dropped_low_stamp,
+        };
+        *counter = counter.saturating_add(1);
     }
 
     /// Python 1.6.1 `Transport.rx_packets += 1` once a packet passes

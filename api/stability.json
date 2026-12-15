@@ -51,8 +51,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-transport.txt",
-      "itemCount": 2284,
-      "sha256": "b845fe023cd529d65cfdf602c7615fe0c18a8190a76c37a19503e74b6b419f88"
+      "itemCount": 2340,
+      "sha256": "6514aa592138ea8961d37c2f9449cdec3639e1df318a63fdf60776d4ba4dd1bd"
     },
     {
       "name": "rns-link",
@@ -87,8 +87,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-runtime.txt",
-      "itemCount": 2542,
-      "sha256": "41ab6d3ad8f9d7d48bb8eaac1a45c937fe07111edb366feb2f6881d9fc46948c"
+      "itemCount": 2547,
+      "sha256": "e4f44d0d6adc48e5ce3323fcd7fe0738c173318f88663a394939dfc7bf51574f"
     },
     {
       "name": "rns-tools",

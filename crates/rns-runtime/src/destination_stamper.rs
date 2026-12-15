@@ -12,6 +12,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
 use rns_identity::announce::AnnounceStampExt;
 use rns_identity::destination::{
@@ -21,6 +22,8 @@ use rns_identity::identity::Identity;
 use rns_identity::stamps::{NETWORK_STAMP_SIZE, StampControl, generate_stamp};
 use rns_transport::stamps::{STAMPER_AN_QUEUE_LENGTH, STAMPER_PR_QUEUE_LENGTH, StampPolicy};
 use tokio::sync::mpsc;
+
+use crate::stamp_events::{self, StampEvent};
 
 /// A destination stamp and its value.
 pub type DestinationStamp = ([u8; NETWORK_STAMP_SIZE], f64);
@@ -206,7 +209,15 @@ fn stamp_for(job: &Job) -> Option<DestinationStamp> {
         deadline: None,
         threads: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
     };
-    let generated = match generate_stamp(&job.material, job.target, 0, NETWORK_STAMP_SIZE, &ctl) {
+    let destination_hash = job.destination_hash;
+    stamp_events::publish(StampEvent::DestinationStampStarted {
+        destination_hash,
+        target: job.target,
+    });
+    let started = Instant::now();
+    let result = generate_stamp(&job.material, job.target, 0, NETWORK_STAMP_SIZE, &ctl);
+    let elapsed = started.elapsed();
+    let generated = match result {
         Ok(Some((stamp, value))) => {
             let stamp: [u8; NETWORK_STAMP_SIZE] = stamp
                 .try_into()
@@ -215,13 +226,33 @@ fn stamp_for(job: &Job) -> Option<DestinationStamp> {
         }
         Ok(None) => {
             tracing::debug!(%dest, "destination stamp generation failed or was aborted");
+            stamp_events::publish(if job.cancel.load(Ordering::Relaxed) {
+                StampEvent::DestinationStampCancelled {
+                    destination_hash,
+                    elapsed,
+                }
+            } else {
+                StampEvent::DestinationStampFailed {
+                    destination_hash,
+                    elapsed,
+                }
+            });
             return None;
         }
         Err(error) => {
             tracing::debug!(%dest, %error, "destination stamp generation failed");
+            stamp_events::publish(StampEvent::DestinationStampFailed {
+                destination_hash,
+                elapsed,
+            });
             return None;
         }
     };
+    stamp_events::publish(StampEvent::DestinationStampFinished {
+        destination_hash,
+        value: generated.1,
+        elapsed,
+    });
     match job.storage_dir.as_deref() {
         Some(dir) => {
             if let Err(error) =
@@ -359,8 +390,10 @@ impl<T> DestinationStamps<T> {
                 }
                 self.parked_path_responses.push_back(item);
                 promote(self.owner);
-            } else {
-                self.parked_announce = Some(item);
+                announce_held(destination, true);
+            } else if self.parked_announce.replace(item).is_none() {
+                // One replacing a parked announce was already reported held.
+                announce_held(destination, false);
             }
             return Admission::Queued;
         }
@@ -384,6 +417,7 @@ impl<T> DestinationStamps<T> {
         if submit(job, priority) {
             self.job = Some(cancel);
             self.in_progress = Some((item, path_response));
+            announce_held(destination, path_response);
             return Admission::Queued;
         }
         tracing::debug!(dest = %destination, "stamp queue full, dropping announce");
@@ -437,12 +471,25 @@ impl<T> DestinationStamps<T> {
         let mut ready = Vec::new();
         for (item, path_response) in parked {
             match self.admit(destination, identity, path_response, item) {
-                Admission::Ready(item, ext) => ready.push((item, ext)),
+                Admission::Ready(item, ext) => {
+                    stamp_events::publish(StampEvent::AnnounceReleased {
+                        destination_hash: destination.hash,
+                        path_response,
+                    });
+                    ready.push((item, ext));
+                }
                 Admission::Queued | Admission::Dropped(_) => {}
             }
         }
         ready
     }
+}
+
+fn announce_held(destination: &Destination, path_response: bool) {
+    stamp_events::publish(StampEvent::AnnounceHeld {
+        destination_hash: destination.hash,
+        path_response,
+    });
 }
 
 impl<T> Drop for DestinationStamps<T> {
@@ -521,8 +568,13 @@ pub(crate) mod test_settings {
 
     /// Destination stamping and enforcement off while held.
     pub(crate) async fn unstamped() -> RwLockWriteGuard<'static, ()> {
+        exclusive(unstamped_policy()).await
+    }
+
+    /// This policy, without a storage root, while held.
+    pub(crate) async fn exclusive(policy: StampPolicy) -> RwLockWriteGuard<'static, ()> {
         let guard = LOCK.write().await;
-        super::configure(unstamped_policy(), None);
+        super::configure(policy, None);
         guard
     }
 
@@ -655,6 +707,90 @@ mod tests {
                 .collect();
             assert_eq!(order, [first.1, second.1]);
         }
+    }
+
+    #[test]
+    fn held_announces_and_the_stamp_made_for_them_are_reported() {
+        let _settings = test_settings::blocking_exclusive(quick_policy(), None);
+        let mut events = stamp_events::subscribe();
+        let identity = Identity::new();
+        let mut destination = Destination::new(
+            Some(&identity),
+            Direction::In,
+            DestType::Single,
+            "test.stamp.events",
+        )
+        .unwrap();
+        let hash = destination.hash;
+        let mut stamps = DestinationStamps::new();
+        for path_response in [false, true] {
+            assert!(matches!(
+                stamps.admit(&destination, &identity, path_response, ()),
+                Admission::Queued
+            ));
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let outcome = runtime.block_on(stamps.recv());
+        assert_eq!(
+            stamps.complete(&mut destination, &identity, outcome).len(),
+            2
+        );
+
+        let events = stamp_events::test_support::drain(&mut events, hash);
+        let held = |path_response| StampEvent::AnnounceHeld {
+            destination_hash: hash,
+            path_response,
+        };
+        let released = |path_response| StampEvent::AnnounceReleased {
+            destination_hash: hash,
+            path_response,
+        };
+        // The worker can start before the announce that queued it is reported held.
+        let position = |wanted: &StampEvent| events.iter().position(|event| event == wanted);
+        let started = StampEvent::DestinationStampStarted {
+            destination_hash: hash,
+            target: 8.0,
+        };
+        let finished = events
+            .iter()
+            .position(|event| matches!(event, StampEvent::DestinationStampFinished { value, .. } if *value >= 8.0))
+            .expect("finished");
+        assert!(position(&held(false)) < position(&held(true)));
+        assert!(position(&started).expect("started") < finished);
+        assert_eq!(events[finished + 1..], [released(false), released(true)]);
+        assert_eq!(events.len(), 6);
+    }
+
+    #[test]
+    fn a_stamp_abandoned_while_generating_is_reported_cancelled() {
+        let policy = StampPolicy {
+            destination_value: 64.0,
+            ..quick_policy()
+        };
+        let _settings = test_settings::blocking_exclusive(policy, None);
+        let mut events = stamp_events::subscribe();
+        let identity = Identity::new();
+        let destination = Destination::new(
+            Some(&identity),
+            Direction::In,
+            DestType::Single,
+            "test.stamp.cancelled",
+        )
+        .unwrap();
+        let mut stamps = DestinationStamps::new();
+        assert!(matches!(
+            stamps.admit(&destination, &identity, false, ()),
+            Admission::Queued
+        ));
+        stamp_events::test_support::wait_for(&mut events, destination.hash, |event| {
+            matches!(event, StampEvent::DestinationStampStarted { .. })
+        });
+        drop(stamps);
+        stamp_events::test_support::wait_for(&mut events, destination.hash, |event| {
+            matches!(event, StampEvent::DestinationStampCancelled { .. })
+        });
     }
 
     #[test]

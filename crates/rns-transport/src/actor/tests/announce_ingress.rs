@@ -512,3 +512,31 @@ fn a_released_announce_for_a_newer_path_is_prefiltered() {
 
     assert_eq!(counts(&mut node.actor, 1), (1, 0, 1));
 }
+
+#[test]
+fn enforced_stamp_rejections_are_counted_as_missing_or_low() {
+    let _clock = crate::test_clock::Clock::at(NOW);
+    let mut node = node(false);
+    let unstamped = plain(&rns_identity::identity::Identity::new(), NOW as u64);
+    let ext = rns_identity::announce::AnnounceStampExt {
+        stamp: [0; rns_identity::stamps::NETWORK_STAMP_SIZE],
+        lr_cost: 0.0,
+    }
+    .encode()
+    .unwrap();
+    let low = signed(
+        &rns_identity::identity::Identity::new(),
+        NOW as u64,
+        1,
+        PacketContext::None,
+        &ext,
+        None,
+    );
+    inbound(&mut node.actor, &unstamped.raw, 1);
+    inbound(&mut node.actor, &low.raw, 1);
+    let totals = totals(&mut node.actor);
+    assert_eq!(totals.announces_dropped_no_stamp, 1);
+    assert_eq!(totals.announces_dropped_low_stamp, 1);
+    assert!(node.actor.path_table.get(&unstamped.destination).is_none());
+    assert!(node.actor.path_table.get(&low.destination).is_none());
+}

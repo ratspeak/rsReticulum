@@ -1679,6 +1679,7 @@ pub fn rns_runtime::reticulum::ReticulumHandle::startup_rnode_runtimes(&self) ->
 pub async fn rns_runtime::reticulum::ReticulumHandle::subscribe_announces(&self, core::option::Option<alloc::string::String>, bool) -> core::result::Result<rns_runtime::reticulum::AnnounceSubscription, rns_runtime::reticulum::AnnounceSubscriptionError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::subscribe_announces_with_capacity(&self, core::option::Option<alloc::string::String>, bool, usize) -> core::result::Result<rns_runtime::reticulum::AnnounceSubscription, rns_runtime::reticulum::AnnounceSubscriptionError>
 pub fn rns_runtime::reticulum::ReticulumHandle::subscribe_interface_detaches(&self) -> tokio::sync::broadcast::Receiver<rns_runtime::reticulum::InterfaceDetach>
+pub fn rns_runtime::reticulum::ReticulumHandle::subscribe_stamp_events(&self) -> tokio::sync::broadcast::Receiver<rns_transport::stamps::StampEvent>
 pub fn rns_runtime::reticulum::ReticulumHandle::transport_enabled(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::unwants_all_destination_types(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::unwants_all_destination_types_as(&self, &[u8], core::option::Option<&[u8]>) -> bool
@@ -2066,6 +2067,7 @@ pub fn rns_runtime::reticulum::ReticulumHandle::startup_rnode_runtimes(&self) ->
 pub async fn rns_runtime::reticulum::ReticulumHandle::subscribe_announces(&self, core::option::Option<alloc::string::String>, bool) -> core::result::Result<rns_runtime::reticulum::AnnounceSubscription, rns_runtime::reticulum::AnnounceSubscriptionError>
 pub async fn rns_runtime::reticulum::ReticulumHandle::subscribe_announces_with_capacity(&self, core::option::Option<alloc::string::String>, bool, usize) -> core::result::Result<rns_runtime::reticulum::AnnounceSubscription, rns_runtime::reticulum::AnnounceSubscriptionError>
 pub fn rns_runtime::reticulum::ReticulumHandle::subscribe_interface_detaches(&self) -> tokio::sync::broadcast::Receiver<rns_runtime::reticulum::InterfaceDetach>
+pub fn rns_runtime::reticulum::ReticulumHandle::subscribe_stamp_events(&self) -> tokio::sync::broadcast::Receiver<rns_transport::stamps::StampEvent>
 pub fn rns_runtime::reticulum::ReticulumHandle::transport_enabled(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::unwants_all_destination_types(&self) -> bool
 pub async fn rns_runtime::reticulum::ReticulumHandle::unwants_all_destination_types_as(&self, &[u8], core::option::Option<&[u8]>) -> bool
@@ -2540,3 +2542,6 @@ pub fn rns_runtime::shared_instance::SharedInstanceCredentials::new(rns_runtime:
 pub async fn rns_runtime::shared_instance::SharedInstanceCredentials::test(&self) -> core::result::Result<(), rns_runtime::shared_instance::SharedInstanceError>
 impl core::fmt::Debug for rns_runtime::shared_instance::SharedInstanceCredentials
 pub fn rns_runtime::shared_instance::SharedInstanceCredentials::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub mod rns_runtime::stamp_events
+pub use rns_runtime::stamp_events::StampEvent
+pub fn rns_runtime::stamp_events::subscribe() -> tokio::sync::broadcast::Receiver<rns_transport::stamps::StampEvent>

@@ -710,6 +710,11 @@ impl TransportActor {
                     trace!(dest = %hex::encode(requested_dest), "unstamped path request");
                 }
                 if self.stamp_policy.stamps_enforced {
+                    self.count_stamp_drop(if ext.is_some() {
+                        super::rpc::StampDrop::PathRequestLow
+                    } else {
+                        super::rpc::StampDrop::PathRequestMissing
+                    });
                     return;
                 }
             }
@@ -1544,6 +1549,31 @@ mod path_request_stamp_tests {
             assert!(b.try_recv().is_err(), "dropped request must not be relayed");
             assert!(actor.discovery_path_requests.is_empty());
         }
+    }
+
+    #[test]
+    fn enforced_drops_are_counted_as_missing_or_low_stamps() {
+        let (mut actor, _a, _b) = actor_with_two_interfaces(true);
+        actor.stamp_policy.enforce();
+        let stamped = hex::decode(STAMPED_TAG_1).unwrap();
+        let mut forged = stamped.clone();
+        *forged.last_mut().unwrap() ^= 0xFF;
+        let mut unstamped = stamped.clone();
+        unstamped.truncate(PR_LENGTH);
+        // Distinct tags so the duplicate filter does not swallow them.
+        forged[32] ^= 1;
+        unstamped[33] ^= 1;
+        for data in [&unstamped, &forged, &stamped] {
+            actor.handle_inbound_path_request(data, 1);
+        }
+        let crate::messages::TransportQueryResponse::TrafficTotals(totals) =
+            actor.handle_query(crate::messages::TransportQuery::GetTrafficTotals)
+        else {
+            panic!("traffic totals");
+        };
+        assert_eq!(totals.path_requests_dropped_no_stamp, 1);
+        assert_eq!(totals.path_requests_dropped_low_stamp, 1);
+        assert_eq!(received(&actor, 1), 1);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rns_link::handshake::EphemeralKeys;
 use rns_link::link::Link;
@@ -13,6 +13,8 @@ use rns_link::stamp::{
 };
 use rns_transport::messages::{TransportMessage, TransportQuery, TransportQueryResponse};
 use tokio::sync::{Semaphore, mpsc, oneshot};
+
+use crate::stamp_events::{self, StampEvent};
 
 const RECALL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -66,11 +68,50 @@ fn grind_permits() -> Arc<Semaphore> {
         .clone()
 }
 
-struct CancelOnDrop(Arc<AtomicBool>);
+/// Cancels the grind and reports it when the request is abandoned first.
+struct Grind {
+    cancel: Arc<AtomicBool>,
+    destination_hash: [u8; 16],
+    cost: f64,
+    started: Instant,
+    done: bool,
+}
 
-impl Drop for CancelOnDrop {
+impl Grind {
+    fn finish(&mut self, result: &Result<EphemeralKeys, LinkStampError>) {
+        self.done = true;
+        let (destination_hash, cost, elapsed) =
+            (self.destination_hash, self.cost, self.started.elapsed());
+        stamp_events::publish(match result {
+            Ok(_) => StampEvent::LinkRequestStampFinished {
+                destination_hash,
+                cost,
+                elapsed,
+            },
+            Err(LinkStampError::Stopped) => StampEvent::LinkRequestStampTimedOut {
+                destination_hash,
+                cost,
+                elapsed,
+            },
+            Err(_) => StampEvent::LinkRequestStampFailed {
+                destination_hash,
+                cost,
+                elapsed,
+            },
+        });
+    }
+}
+
+impl Drop for Grind {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Relaxed);
+        if !self.done {
+            stamp_events::publish(StampEvent::LinkRequestStampCancelled {
+                destination_hash: self.destination_hash,
+                cost: self.cost,
+                elapsed: self.started.elapsed(),
+            });
+        }
     }
 }
 
@@ -133,20 +174,33 @@ pub async fn link_request_keys(
         return Ok(EphemeralKeys::generate());
     };
     let threads = u32::try_from(policy.control(cost).threads.get()).unwrap_or(u32::MAX);
+    let announced = recalled.is_some();
+    stamp_events::publish(StampEvent::LinkRequestStampStarted {
+        destination_hash,
+        cost,
+        announced,
+    });
+    let mut grind = Grind {
+        cancel: Arc::new(AtomicBool::new(false)),
+        destination_hash,
+        cost,
+        started: Instant::now(),
+        done: false,
+    };
     let _permit = grind_permits().acquire_many_owned(threads).await.ok();
     let ctl = policy.control(cost);
-    let _cancel = CancelOnDrop(ctl.cancel.clone());
-    let started = std::time::Instant::now();
+    grind.cancel = ctl.cancel.clone();
     let result = tokio::task::spawn_blocking(move || {
         generate_stamped_ephemeral_keys(&destination_hash, cost, &ctl)
     })
     .await
-    .map_err(|_| LinkStampError::Stopped)?;
+    .unwrap_or(Err(LinkStampError::Stopped));
+    grind.finish(&result);
     match &result {
         Ok(_) => tracing::debug!(
             destination = %hex::encode(destination_hash),
             cost,
-            elapsed_ms = started.elapsed().as_millis() as u64,
+            elapsed_ms = grind.started.elapsed().as_millis() as u64,
             "generated link request stamp"
         ),
         Err(error) => tracing::info!(
@@ -207,23 +261,134 @@ mod tests {
     use rns_link::mtu_discovery::SignallingData;
     use rns_link::stamp::link_request_stamp_valid;
 
+    use crate::destination_stamper::test_settings;
+    use rns_transport::stamps::StampPolicy;
+    use tokio::sync::broadcast;
+
+    /// Grind request keys for `dest`, answering the cost recall with `announced`.
+    fn grind(
+        dest: [u8; 16],
+        announced: Option<f64>,
+    ) -> tokio::task::JoinHandle<Result<EphemeralKeys, LinkStampError>> {
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let grind = link_request_keys(&tx, dest);
+            tokio::pin!(grind);
+            loop {
+                tokio::select! {
+                    keys = &mut grind => return keys,
+                    Some(message) = rx.recv() => match message {
+                        TransportMessage::Rpc {
+                            query: TransportQuery::RecallLinkCost { dest: asked },
+                            response_tx,
+                        } => {
+                            assert_eq!(asked, dest);
+                            let _ = response_tx.send(TransportQueryResponse::FloatResult(announced));
+                        }
+                        other => panic!("expected link cost recall, got {other:?}"),
+                    },
+                }
+            }
+        })
+    }
+
+    async fn next_for(events: &mut broadcast::Receiver<StampEvent>, dest: [u8; 16]) -> StampEvent {
+        let next = async {
+            loop {
+                match events.recv().await {
+                    Ok(event) if event.destination_hash() == dest => return event,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("stamp events closed"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), next)
+            .await
+            .expect("a stamp event")
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn request_keys_meet_the_announced_cost_on_a_current_thread_runtime() {
-        let (tx, mut rx) = mpsc::channel(4);
+        let _settings = test_settings::exclusive(StampPolicy::default()).await;
+        let mut events = stamp_events::subscribe();
         let dest = [0x3C; 16];
-        let keys = tokio::spawn(async move { link_request_keys(&tx, dest).await });
-        match rx.recv().await.unwrap() {
-            TransportMessage::Rpc {
-                query: TransportQuery::RecallLinkCost { dest: asked },
-                response_tx,
-            } => {
-                assert_eq!(asked, dest);
-                let _ = response_tx.send(TransportQueryResponse::FloatResult(Some(6.0)));
-            }
-            other => panic!("expected link cost recall, got {other:?}"),
-        }
-        let keys = keys.await.unwrap().unwrap();
+        let keys = grind(dest, Some(6.0)).await.unwrap().unwrap();
         let request = LinkRequestData::pack(&keys, SignallingData::new(1, 500));
         assert!(link_request_stamp_valid(&dest, &request, 6.0));
+        assert_eq!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampStarted {
+                destination_hash: dest,
+                cost: 6.0,
+                announced: true
+            }
+        );
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampFinished { cost: 6.0, .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_destination_without_an_announced_cost_is_stamped_at_lr_cost() {
+        let _settings = test_settings::exclusive(StampPolicy::default()).await;
+        let mut events = stamp_events::subscribe();
+        let dest = [0x3D; 16];
+        let keys = grind(dest, None).await.unwrap().unwrap();
+        let request = LinkRequestData::pack(&keys, SignallingData::new(1, 500));
+        assert!(link_request_stamp_valid(&dest, &request, 12.5));
+        assert_eq!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampStarted {
+                destination_hash: dest,
+                cost: 12.5,
+                announced: false
+            }
+        );
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampFinished { cost: 12.5, .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stamp_past_lr_stamp_timeout_is_reported_timed_out() {
+        let _settings = test_settings::exclusive(StampPolicy {
+            lr_stamp_timeout: 0.02,
+            ..StampPolicy::default()
+        })
+        .await;
+        let mut events = stamp_events::subscribe();
+        let dest = [0x3E; 16];
+        assert_eq!(
+            grind(dest, Some(40.0)).await.unwrap().err(),
+            Some(LinkStampError::Stopped)
+        );
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampStarted { cost: 40.0, .. }
+        ));
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampTimedOut { cost: 40.0, .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_abandoned_link_request_reports_its_stamp_cancelled() {
+        let _settings = test_settings::exclusive(StampPolicy::default()).await;
+        let mut events = stamp_events::subscribe();
+        let dest = [0x3F; 16];
+        let grinding = grind(dest, Some(40.0));
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampStarted { .. }
+        ));
+        grinding.abort();
+        assert!(matches!(grinding.await, Err(error) if error.is_cancelled()));
+        assert!(matches!(
+            next_for(&mut events, dest).await,
+            StampEvent::LinkRequestStampCancelled { cost: 40.0, .. }
+        ));
     }
 }

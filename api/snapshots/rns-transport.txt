@@ -59,6 +59,7 @@ pub fn rns_transport::actor::TransportActor::path_recovery_handle(&mut self) -> 
 pub rns_transport::actor::TransportActorOptions::ephemeral_identity_hash: core::option::Option<[u8; 16]>
 pub rns_transport::actor::TransportActorOptions::is_foreground: core::option::Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>
 pub rns_transport::actor::TransportActorOptions::local_hops_delta: u8
+pub rns_transport::actor::TransportActorOptions::stamp_events: core::option::Option<tokio::sync::broadcast::Sender<rns_transport::stamps::StampEvent>>
 pub rns_transport::actor::TransportActorOptions::static_transport_identity: bool
 pub mod rns_transport::announce_dispatch
 #[non_exhaustive] pub enum rns_transport::announce_dispatch::AnnounceDispatchError
@@ -1678,6 +1679,8 @@ pub rns_transport::messages::TrafficTotalsRpcEntry::active_link_count: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::announce_filtered_packets: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::announce_rx_packets: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::announce_tx_packets: u64
+pub rns_transport::messages::TrafficTotalsRpcEntry::announces_dropped_low_stamp: u64
+pub rns_transport::messages::TrafficTotalsRpcEntry::announces_dropped_no_stamp: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::arxb: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::arxf: f64
 pub rns_transport::messages::TrafficTotalsRpcEntry::arxs: f64
@@ -1689,12 +1692,15 @@ pub rns_transport::messages::TrafficTotalsRpcEntry::frxs: f64
 pub rns_transport::messages::TrafficTotalsRpcEntry::ftxb: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::ftxs: f64
 pub rns_transport::messages::TrafficTotalsRpcEntry::link_count: u64
+pub rns_transport::messages::TrafficTotalsRpcEntry::link_requests_refused_low_stamp: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::lrxb: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::lrxs: f64
 pub rns_transport::messages::TrafficTotalsRpcEntry::ltxb: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::ltxs: f64
 pub rns_transport::messages::TrafficTotalsRpcEntry::measured: bool
 pub rns_transport::messages::TrafficTotalsRpcEntry::path_count: u64
+pub rns_transport::messages::TrafficTotalsRpcEntry::path_requests_dropped_low_stamp: u64
+pub rns_transport::messages::TrafficTotalsRpcEntry::path_requests_dropped_no_stamp: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::pr_rx_packets: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::pr_tx_packets: u64
 pub rns_transport::messages::TrafficTotalsRpcEntry::prxb: u64
@@ -1975,6 +1981,7 @@ pub fn rns_transport::pr_stamper::PathRequestStamper::cached(&self, &[u8; 16], &
 pub fn rns_transport::pr_stamper::PathRequestStamper::enqueue(&mut self, rns_transport::pr_stamper::PathRequestStampJob) -> core::result::Result<(), rns_transport::pr_stamper::QueueFull>
 pub fn rns_transport::pr_stamper::PathRequestStamper::new() -> Self
 pub async fn rns_transport::pr_stamper::PathRequestStamper::next_result(&mut self) -> core::option::Option<rns_transport::pr_stamper::PathRequestStampResult>
+pub fn rns_transport::pr_stamper::PathRequestStamper::with_events(core::option::Option<tokio::sync::broadcast::Sender<rns_transport::stamps::StampEvent>>) -> Self
 impl core::default::Default for rns_transport::pr_stamper::PathRequestStamper
 pub fn rns_transport::pr_stamper::PathRequestStamper::default() -> Self
 impl core::fmt::Debug for rns_transport::pr_stamper::PathRequestStamper
@@ -1988,6 +1995,55 @@ pub type rns_transport::pr_stamper::PathRequestStamp = [u8; 14]
 pub mod rns_transport::stamps
 pub use rns_transport::stamps::LINK_COST_CAP
 pub use rns_transport::stamps::STAMP_COST_CAP
+#[non_exhaustive] pub enum rns_transport::stamps::StampEvent
+pub rns_transport::stamps::StampEvent::AnnounceHeld
+pub rns_transport::stamps::StampEvent::AnnounceHeld::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::AnnounceHeld::path_response: bool
+pub rns_transport::stamps::StampEvent::AnnounceReleased
+pub rns_transport::stamps::StampEvent::AnnounceReleased::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::AnnounceReleased::path_response: bool
+pub rns_transport::stamps::StampEvent::DestinationStampCancelled
+pub rns_transport::stamps::StampEvent::DestinationStampCancelled::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::DestinationStampCancelled::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::DestinationStampFailed
+pub rns_transport::stamps::StampEvent::DestinationStampFailed::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::DestinationStampFailed::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::DestinationStampFinished
+pub rns_transport::stamps::StampEvent::DestinationStampFinished::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::DestinationStampFinished::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::DestinationStampFinished::value: f64
+pub rns_transport::stamps::StampEvent::DestinationStampStarted
+pub rns_transport::stamps::StampEvent::DestinationStampStarted::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::DestinationStampStarted::target: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampCancelled
+pub rns_transport::stamps::StampEvent::LinkRequestStampCancelled::cost: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampCancelled::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::LinkRequestStampCancelled::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::LinkRequestStampFailed
+pub rns_transport::stamps::StampEvent::LinkRequestStampFailed::cost: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampFailed::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::LinkRequestStampFailed::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::LinkRequestStampFinished
+pub rns_transport::stamps::StampEvent::LinkRequestStampFinished::cost: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampFinished::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::LinkRequestStampFinished::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::LinkRequestStampStarted
+pub rns_transport::stamps::StampEvent::LinkRequestStampStarted::announced: bool
+pub rns_transport::stamps::StampEvent::LinkRequestStampStarted::cost: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampStarted::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::LinkRequestStampTimedOut
+pub rns_transport::stamps::StampEvent::LinkRequestStampTimedOut::cost: f64
+pub rns_transport::stamps::StampEvent::LinkRequestStampTimedOut::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::LinkRequestStampTimedOut::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::PathRequestStampGenerated
+pub rns_transport::stamps::StampEvent::PathRequestStampGenerated::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::PathRequestStampGenerated::elapsed: core::time::Duration
+pub rns_transport::stamps::StampEvent::PathRequestStampGenerated::value: f64
+pub rns_transport::stamps::StampEvent::PathRequestStampTimedOut
+pub rns_transport::stamps::StampEvent::PathRequestStampTimedOut::destination_hash: [u8; 16]
+pub rns_transport::stamps::StampEvent::PathRequestStampTimedOut::elapsed: core::time::Duration
+impl rns_transport::stamps::StampEvent
+pub fn rns_transport::stamps::StampEvent::destination_hash(&self) -> [u8; 16]
 pub struct rns_transport::stamps::StampPolicy
 pub rns_transport::stamps::StampPolicy::always_stamp_lrs: bool
 pub rns_transport::stamps::StampPolicy::destination_cost: f64

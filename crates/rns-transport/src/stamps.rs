@@ -3,6 +3,8 @@
 //! Python reference: `RNS/Transport.py` and the `[stamps]` parser in
 //! `RNS/Reticulum.py` (1.6.2).
 
+use std::time::Duration;
+
 pub use rns_identity::stamps::{LINK_COST_CAP, STAMP_COST_CAP};
 
 /// Lower bound for `lr_stamp_timeout` and `pr_stamp_timeout`, in seconds.
@@ -11,6 +13,133 @@ pub const STAMP_TIMEOUT_FLOOR: f64 = 0.020;
 pub const STAMPER_PR_QUEUE_LENGTH: usize = 32;
 /// Not configurable in Python 1.6.1.
 pub const STAMPER_AN_QUEUE_LENGTH: usize = 32;
+
+/// Stamp work as it happens, for an activity view. Values and costs are in
+/// bits; `elapsed` is the time spent generating. Rust-only.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum StampEvent {
+    /// Generating the stamp a local destination announces with began.
+    DestinationStampStarted {
+        destination_hash: [u8; 16],
+        target: f64,
+    },
+    /// The destination stamp was generated and saved.
+    DestinationStampFinished {
+        destination_hash: [u8; 16],
+        value: f64,
+        elapsed: Duration,
+    },
+    /// Its owner went away before the stamp was ready.
+    DestinationStampCancelled {
+        destination_hash: [u8; 16],
+        elapsed: Duration,
+    },
+    /// No stamp could be generated; announces held for it are dropped.
+    DestinationStampFailed {
+        destination_hash: [u8; 16],
+        elapsed: Duration,
+    },
+    /// An announce waits for its destination's stamp.
+    AnnounceHeld {
+        destination_hash: [u8; 16],
+        path_response: bool,
+    },
+    /// A held announce leaves with its stamp.
+    AnnounceReleased {
+        destination_hash: [u8; 16],
+        path_response: bool,
+    },
+    /// Generating a link request stamp began, at the cost the destination
+    /// announced or, when `announced` is false, the default `lr_cost`.
+    LinkRequestStampStarted {
+        destination_hash: [u8; 16],
+        cost: f64,
+        announced: bool,
+    },
+    /// The link request leaves with its stamp.
+    LinkRequestStampFinished {
+        destination_hash: [u8; 16],
+        cost: f64,
+        elapsed: Duration,
+    },
+    /// The link attempt was abandoned before the stamp was ready.
+    LinkRequestStampCancelled {
+        destination_hash: [u8; 16],
+        cost: f64,
+        elapsed: Duration,
+    },
+    /// `lr_stamp_timeout` passed; the link is not requested.
+    LinkRequestStampTimedOut {
+        destination_hash: [u8; 16],
+        cost: f64,
+        elapsed: Duration,
+    },
+    /// The cost could not be generated for; the link is not requested.
+    LinkRequestStampFailed {
+        destination_hash: [u8; 16],
+        cost: f64,
+        elapsed: Duration,
+    },
+    /// A path request stamp was generated; the request is sent.
+    PathRequestStampGenerated {
+        destination_hash: [u8; 16],
+        value: f64,
+        elapsed: Duration,
+    },
+    /// `pr_stamp_timeout` passed; the path request is not sent.
+    PathRequestStampTimedOut {
+        destination_hash: [u8; 16],
+        elapsed: Duration,
+    },
+}
+
+impl StampEvent {
+    /// The destination the stamp is for.
+    pub fn destination_hash(&self) -> [u8; 16] {
+        match self {
+            Self::DestinationStampStarted {
+                destination_hash, ..
+            }
+            | Self::DestinationStampFinished {
+                destination_hash, ..
+            }
+            | Self::DestinationStampCancelled {
+                destination_hash, ..
+            }
+            | Self::DestinationStampFailed {
+                destination_hash, ..
+            }
+            | Self::AnnounceHeld {
+                destination_hash, ..
+            }
+            | Self::AnnounceReleased {
+                destination_hash, ..
+            }
+            | Self::LinkRequestStampStarted {
+                destination_hash, ..
+            }
+            | Self::LinkRequestStampFinished {
+                destination_hash, ..
+            }
+            | Self::LinkRequestStampCancelled {
+                destination_hash, ..
+            }
+            | Self::LinkRequestStampTimedOut {
+                destination_hash, ..
+            }
+            | Self::LinkRequestStampFailed {
+                destination_hash, ..
+            }
+            | Self::PathRequestStampGenerated {
+                destination_hash, ..
+            }
+            | Self::PathRequestStampTimedOut {
+                destination_hash, ..
+            } => *destination_hash,
+        }
+    }
+}
 
 /// Effective stamp generation and enforcement policy for one instance.
 #[derive(Debug, Clone, PartialEq)]

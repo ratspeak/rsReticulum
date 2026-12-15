@@ -100,6 +100,15 @@ impl TransportActor {
             ?reason,
             "announce rejected"
         );
+        match reason {
+            InvalidAnnounce::NoStamp => {
+                self.count_stamp_drop(super::rpc::StampDrop::AnnounceMissing)
+            }
+            InvalidAnnounce::InvalidStamp(_) => {
+                self.count_stamp_drop(super::rpc::StampDrop::AnnounceLow);
+            }
+            _ => {}
+        }
         if reason == InvalidAnnounce::Invalid {
             self.protocol_violation(interface_id);
         } else {

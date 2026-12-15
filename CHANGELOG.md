@@ -10,6 +10,7 @@
 - Outgoing Resources are registered before their advertisement leaves, and concurrent link-request stamps share the CPUs between them.
 - A Link's packets reach their consumer in order without ever holding up the Link: past 2048 waiting, the oldest packet makes room and is counted (`LinkSessionHandle::inbound_dropped`, `LinkManager::inbound_packets_dropped`), and a Link's packet callback runs on its own thread, as in Reticulum 1.6.2.
 - UV-K1 radios work as KISS interfaces over USB on Android, as in Reticulum 1.6.2: they are listed, use the CDC driver with 64-byte writes and short reads, and a USB write error on Android KISS now counts as an interface error for `panic_on_interface_error`.
+- Embedders can show stamp work as it happens: `ReticulumHandle::subscribe_stamp_events` reports destination, link-request and path-request stamps started, finished, cancelled or timed out, and announces held until their stamp is ready, and traffic totals count announces, path requests and link requests dropped for a missing or low stamp.
 - `rngit-rs` media conversion decides an image's type from its content, converts only PNG, JPEG, GIF, TIFF, WebP, and BMP up to 32 MiB with the decoder for that type, and finishes within its timeout; `rns_git::media` adds `detect_image_format`, `SUPPORTED_IMAGE_EXTS`, and `convert_file_to_webp`.
 
 ## 1.5.5 - 2026-12-14

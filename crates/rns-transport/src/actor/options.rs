@@ -33,4 +33,6 @@ pub struct TransportActorOptions {
     /// Wire-facing hash used while forwarding and the static identity are
     /// both disabled; `None` generates one on first use.
     pub ephemeral_identity_hash: Option<[u8; 16]>,
+    /// Where path request stamp generation is reported.
+    pub stamp_events: Option<tokio::sync::broadcast::Sender<crate::stamps::StampEvent>>,
 }
