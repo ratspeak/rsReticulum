@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Local Network on a phone in the background (`mobile-throttle`) no longer reports its carrier lost and recovered every few seconds: the multicast echo timeout now scales with the slower background beacons. Foreground timing is unchanged.
+## 1.5.5 - 2026-12-14
+
+- Local Network manages its connection better in the background (`mobile-throttle`): presence checks follow the background beacon rate, so links stay steady while the app rests and the phone does less work.
 
 ## 1.5.4 - 2026-12-12
 
