@@ -9,6 +9,7 @@
 - Announces from one destination are spaced at least a second apart: one asked for in the same second waits 2.5 s.
 - Outgoing Resources are registered before their advertisement leaves, and concurrent link-request stamps share the CPUs between them.
 - UV-K1 radios work as KISS interfaces over USB on Android, as in Reticulum 1.6.2: they are listed, use the CDC driver with 64-byte writes and short reads, and a USB write error on Android KISS now counts as an interface error for `panic_on_interface_error`.
+- `rngit-rs` media conversion decides an image's type from its content, converts only PNG, JPEG, GIF, TIFF, WebP, and BMP up to 32 MiB with the decoder for that type, and finishes within its timeout; `rns_git::media` adds `detect_image_format`, `SUPPORTED_IMAGE_EXTS`, and `convert_file_to_webp`.
 
 ## 1.5.5 - 2026-12-14
 

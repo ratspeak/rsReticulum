@@ -192,10 +192,30 @@ impl core::default::Default for rns_git::md2micron::MarkdownToMicron
 pub fn rns_git::md2micron::MarkdownToMicron::default() -> Self
 pub fn rns_git::md2micron::convert_markdown_to_micron(&str) -> core::result::Result<alloc::string::String, rns_git::md2micron::MarkdownError>
 pub mod rns_git::media
+#[non_exhaustive] pub enum rns_git::media::ImageFormat
+pub rns_git::media::ImageFormat::Bmp
+pub rns_git::media::ImageFormat::Gif
+pub rns_git::media::ImageFormat::Jpeg
+pub rns_git::media::ImageFormat::Png
+pub rns_git::media::ImageFormat::Tiff
+pub rns_git::media::ImageFormat::Webp
+impl rns_git::media::ImageFormat
+pub const fn rns_git::media::ImageFormat::name(self) -> &'static str
+pub struct rns_git::media::WebpOptions
+pub rns_git::media::WebpOptions::max_dimension: core::option::Option<u32>
+pub rns_git::media::WebpOptions::quality: core::option::Option<u8>
+pub rns_git::media::WebpOptions::timeout: core::time::Duration
+impl core::default::Default for rns_git::media::WebpOptions
+pub fn rns_git::media::WebpOptions::default() -> Self
 pub const rns_git::media::BACKENDS: [(&str, &[&str]); 5]
 pub const rns_git::media::CONVERSION_TIMEOUT: core::time::Duration
-pub fn rns_git::media::convert_to_webp(&[&str], &std::path::Path, core::option::Option<&std::path::Path>, &str) -> bool
-pub fn rns_git::media::encoder_argv(&[&str], &str) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub const rns_git::media::CONV_SIZE_MAX: u64
+pub const rns_git::media::SNIFF_BYTES: usize
+pub const rns_git::media::SUPPORTED_IMAGE_EXTS: [&str; 8]
+pub fn rns_git::media::convert_file_to_webp(&std::path::Path, &rns_git::media::WebpOptions) -> core::option::Option<std::path::PathBuf>
+pub fn rns_git::media::convert_to_webp(&[&str], &std::path::Path, core::option::Option<&std::path::Path>, &rns_git::media::WebpOptions) -> bool
+pub fn rns_git::media::detect_image_format(&[u8]) -> core::option::Option<rns_git::media::ImageFormat>
+pub fn rns_git::media::encoder_argv(&[&str], rns_git::media::ImageFormat, core::option::Option<u8>, core::option::Option<u32>) -> alloc::vec::Vec<alloc::string::String>
 pub fn rns_git::media::select_backend(core::option::Option<&str>, &dyn core::ops::function::Fn(&str) -> bool, core::option::Option<&str>) -> core::option::Option<(&'static str, &'static [&'static str])>
 pub fn rns_git::media::webp_info(&[u8]) -> core::option::Option<(u32, u32)>
 pub fn rns_git::media::which(&str) -> bool

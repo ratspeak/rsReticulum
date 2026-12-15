@@ -95,9 +95,7 @@ pub(crate) const RCLR_DOWNLOAD_G: &str = "c5754d";
 pub(crate) const CONVERTABLE_EXTS: [&str; 1] = [".md"];
 pub(crate) const RENDERABLE_EXTS: [&str; 2] = [".md", ".mu"];
 pub(crate) const RENDER_DEFAULT: [&str; 2] = [".md", ".mu"];
-pub(crate) const IMAGE_EXTS: [&str; 8] = [
-    ".webp", ".png", ".jpg", ".jpeg", ".gif", ".tiff", ".tif", ".bmp",
-];
+pub(crate) const IMAGE_EXTS: [&str; 8] = crate::media::SUPPORTED_IMAGE_EXTS;
 
 // Names `rngit-rs`, where `DEFAULT_BASE_TEMPLATE` (`pages.py`) names `rngit`.
 const DEFAULT_BASE_TEMPLATE: &str = "#!c=0\n> {NODE_NAME}\n\n{NAVIGATION}\n{PAGE_CONTENT}\n<\n-\n`a`F666`[Served by rngit-rs {VERSION}`:/page/index.mu] - {GEN_TIME}`f";

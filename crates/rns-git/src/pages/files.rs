@@ -163,7 +163,7 @@ impl PageNode {
             &["git", "show", &spec],
             &spool_path,
             Some(repo_path),
-            extension(file_path),
+            &crate::media::WebpOptions::default(),
         ) {
             return None;
         }

@@ -105,8 +105,8 @@
       "tier": "tool-internal",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-git.txt",
-      "itemCount": 605,
-      "sha256": "b4bee5c983267ce1db8229af30fa2ceca00d0fccceb70fbdffc810524779b0e2"
+      "itemCount": 625,
+      "sha256": "f63e966bf4b3e30bba1e3952f7ea444f41f263c15f4fa142ee4fad7c942eec7f"
     },
     {
       "name": "rns-ratkey",
