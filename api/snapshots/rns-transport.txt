@@ -456,6 +456,7 @@ pub const rns_transport::discovery::constants::THRESHOLD_REMOVE_SECS: u64
 pub const rns_transport::discovery::constants::THRESHOLD_STALE_SECS: u64
 pub const rns_transport::discovery::constants::THRESHOLD_UNKNOWN_SECS: u64
 pub const rns_transport::discovery::constants::WORKBLOCK_EXPAND_ROUNDS: usize
+pub const rns_transport::discovery::constants::WORKBLOCK_EXPAND_ROUNDS_LEGACY: usize
 pub mod rns_transport::discovery::receiver
 pub enum rns_transport::discovery::receiver::Outcome
 pub rns_transport::discovery::receiver::Outcome::Accepted

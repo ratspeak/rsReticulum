@@ -2916,10 +2916,10 @@ impl LinkManager {
     /// Send the deferred announce once its wait is over. While it is sent it
     /// still counts as waiting, so a clock that moved back drops it (Destination.py).
     fn release_deferred_announce(&mut self) {
-        if !self
+        if self
             .deferred_announce
             .as_ref()
-            .is_some_and(|(due, _)| std::time::Instant::now() >= *due)
+            .is_none_or(|(due, _)| std::time::Instant::now() < *due)
         {
             return;
         }

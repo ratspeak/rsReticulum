@@ -1,6 +1,6 @@
 # Rust API
 
-This guide describes the 1.5.5 API, published as v1.5.5. The [1.5 migration
+This guide describes the 1.6.0 API (unreleased; v1.5.5 is the latest published). The [1.5 migration
 guide](migrations/1.5.md) covers source and configuration changes.
 
 Application code should begin with `rns_runtime::prelude`. It collects the
