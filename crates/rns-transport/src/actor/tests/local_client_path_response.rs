@@ -1,5 +1,5 @@
 //! A local client's path response to a pending external request against
-//! upstream RNS 1.6.1, and the path state of a local client's announce.
+//! upstream RNS 1.6.2, and the path state of a local client's announce.
 //! Expected values come from `tests/fixtures/local_client_path_response/generate.py`.
 
 use super::*;
@@ -9,17 +9,27 @@ use serde_json::Value;
 
 /// An actor that keeps the hash from `SetTransportIdentity` on the wire while
 /// forwarding is off.
+/// Requires the cheap destination stamp the generator makes and requires.
 fn fixed_identity_actor() -> (TransportActor, mpsc::Sender<TransportMessage>) {
     let options = TransportActorOptions {
         static_transport_identity: true,
         ..Default::default()
     };
-    TransportActor::new_with_options(
+    let (actor, tx) = TransportActor::new_with_options(
         4096,
         crate::constants::HASHLIST_MAXSIZE,
         Default::default(),
         options,
-    )
+    );
+    tx.try_send(TransportMessage::SetStampPolicy {
+        policy: crate::stamps::StampPolicy {
+            destination_cost: 8.0,
+            destination_value: 8.0,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    (actor, tx)
 }
 
 fn golden() -> Value {
@@ -27,7 +37,7 @@ fn golden() -> Value {
         "../../../tests/fixtures/local_client_path_response/local_client_path_response.json"
     ))
     .unwrap();
-    assert_eq!(v["provenance"]["rns_version"], "1.6.1");
+    assert_eq!(v["provenance"]["rns_version"], "1.6.2");
     v
 }
 
@@ -48,7 +58,7 @@ fn iface(name: &str, tx: mpsc::Sender<Bytes>) -> InterfaceEntry {
 
 /// A local client's path response to a pending external request enters the
 /// announce table and goes once, as a path response, to the requester only
-/// (Transport.py 1.6.1, 70eb417d).
+/// (Transport.py 1.6.2).
 #[tokio::test]
 async fn local_client_path_response_goes_only_to_the_requester() {
     let g = golden();

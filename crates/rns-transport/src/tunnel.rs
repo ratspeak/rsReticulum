@@ -588,8 +588,8 @@ pub fn interface_hash(name: &str) -> [u8; 32] {
     rns_crypto::sha::sha256(name.as_bytes())
 }
 
-/// Vectors from upstream RNS 1.6.1 (`upstream/candidate/Reticulum`,
-/// `cff4d03f`): `Transport.synthesize_tunnel` with `Transport.identity` set to
+/// Vectors from upstream RNS 1.6.1 (`cff4d03f`; tunnel synthesis is unchanged
+/// in 1.6.2): `Transport.synthesize_tunnel` with `Transport.identity` set to
 /// `Identity.from_bytes(sha256(b"k4 synthesis x25519") || sha256(b"k4
 /// synthesis ed25519"))`, `Identity.get_random_hash` returning 0x01..=0x10 and
 /// `Packet.send` capturing `raw`, on an interface named [`INTERFACE`];

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A local client's path response to a pending external path request, recorded by driving
-upstream RNS 1.6.1 Transport in-process (no daemon): the announce-table entry and what
+upstream RNS 1.6.2 Transport in-process (no daemon): the announce-table entry and what
 jobs() sends on two external interfaces (Transport.py:2747-2775, :965-1010).
 Usage: generate.py [OUT_DIR]
 """
@@ -45,6 +45,9 @@ class Owner2:
     is_connected_to_shared_instance = False
     def _used_destination_data(self, h): pass
 T.owner = Owner2()
+# Cheap destination stamps, made and required: the default 25 takes minutes in-process.
+T.DESTINATION_VALUE = 8.0
+T.DESTINATION_COST = 8.0
 T.packet_hashlist = set(); T.packet_hashlist_prev = set()
 T.path_table = {}; T.announce_table = {}; T.path_states = {}; T.held_announces = {}
 T.pending_local_path_requests = {}; T.announce_rate_table = {} if not hasattr(T, "announce_rate_table") else T.announce_rate_table

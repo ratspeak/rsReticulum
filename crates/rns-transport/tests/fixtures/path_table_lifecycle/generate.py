@@ -9,7 +9,6 @@ after a link that never established. Every expected value is read back from
 upstream's own tables.
 
 Usage: generate.py [OUT]  (default: path_table_lifecycle.json beside this file)
-Until the pin lift, set RATSPEAK_UPSTREAM_RETICULUM_DIR to upstream/candidate/Reticulum.
 """
 import json, os, subprocess, sys, time
 
@@ -21,7 +20,7 @@ sys.path.insert(0, RNS_DIR)
 import RNS
 from RNS.Transport import Transport
 from RNS.Interfaces.Interface import Interface
-assert RNS.__version__ == "1.6.1", RNS.__version__
+assert RNS.__version__ == "1.6.2", RNS.__version__
 T = sys.modules["RNS.Transport"]
 RNS.loglevel = RNS.LOG_CRITICAL
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "path_table_lifecycle.json")

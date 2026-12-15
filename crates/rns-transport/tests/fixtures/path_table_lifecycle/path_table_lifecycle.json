@@ -1,5 +1,5 @@
 {
- "provenance": {"generator": "crates/rns-transport/tests/fixtures/path_table_lifecycle/generate.py", "upstream": "Reticulum", "version": "1.6.1", "commit": "cff4d03fdbd6bfb63b765280cd944756ac5cce8d"},
+ "provenance": {"generator": "crates/rns-transport/tests/fixtures/path_table_lifecycle/generate.py", "upstream": "Reticulum", "version": "1.6.2", "commit": "88bbf939a8e2a3b61f2504d011cfd685c9de290c"},
  "linger_leaf": {"transport_enabled": false, "linger_s": 720, "entries": [
     {"label": "fast_young", "iface": "fast", "age_s": 660, "expires_rel_s": 604140.0, "used_age_s": null, "hops": 1, "survives": true},
     {"label": "fast_old", "iface": "fast", "age_s": 721, "expires_rel_s": 604079.0, "used_age_s": null, "hops": 1, "survives": false},

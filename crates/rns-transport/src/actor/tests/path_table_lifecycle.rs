@@ -1,4 +1,4 @@
-//! Path-table lifetime against upstream RNS 1.6.1: never-used linger on a
+//! Path-table lifetime against upstream RNS 1.6.2: never-used linger on a
 //! leaf and a transport node, instance-local (0-hop) paths, the hop limiter,
 //! the never-used pool cap and its used-count scaling, traffic marking use
 //! without renewing a path, and rediscovery after a local Link that never
@@ -18,7 +18,7 @@ fn golden() -> Value {
         "../../../tests/fixtures/path_table_lifecycle/path_table_lifecycle.json"
     ))
     .unwrap();
-    assert_eq!(v["provenance"]["version"], "1.6.1");
+    assert_eq!(v["provenance"]["version"], "1.6.2");
     v
 }
 
