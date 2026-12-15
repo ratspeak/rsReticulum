@@ -2314,8 +2314,14 @@ async fn begin_outbound_resource(
             "resource did not produce an advertisement".into(),
         ));
     }
-    send_resource_action(transport_tx, attached_interface, link, action).await?;
-    link.track_outgoing_resource(outbound.transfer.resource.resource_hash);
+    // Resource.advertise (1.6.2): registered before its advertisement leaves,
+    // so a part request that answers at once finds it.
+    let resource_hash = outbound.transfer.resource.resource_hash;
+    link.track_outgoing_resource(resource_hash);
+    if let Err(error) = send_resource_action(transport_tx, attached_interface, link, action).await {
+        link.untrack_resource(&resource_hash);
+        return Err(error);
+    }
     if !outbound.lifecycle_started {
         outbound.lifecycle_started = true;
         let _ = event_tx.try_send(LinkSessionEvent::ResourceStarted {

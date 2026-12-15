@@ -104,6 +104,7 @@ fn path_request(destination: [u8; 16], rest: &[u8]) -> Bytes {
 #[test]
 fn stats_count_the_announces_and_path_requests_an_interface_carries() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
 
     let (announce, _) = make_valid_announce("stats.counts", 1);
@@ -129,6 +130,7 @@ fn stats_count_the_announces_and_path_requests_an_interface_carries() {
 #[test]
 fn ifac_failures_count_as_ifac_violations_on_their_interface() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let ifac_key = rns_identity::ifac::derive_ifac_key(Some("stats"), Some("counters")).unwrap();
     let wrong_key = rns_identity::ifac::derive_ifac_key(Some("wrong"), Some("key")).unwrap();
     attach_ifac(&mut actor, 1, ifac_key);
@@ -253,6 +255,7 @@ fn filtered_packets_count_as_packet_filter_hits() {
 #[test]
 fn malformed_and_invalid_packets_count_as_protocol_violations() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
 
     inbound(&mut actor, vec![0x00], 1);
@@ -310,6 +313,7 @@ fn a_full_transmit_queue_counts_dropped_bytes() {
 #[test]
 fn a_repeated_path_request_tag_is_not_counted() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
     let request = |requestor: u8| {
         let mut rest = vec![requestor; 16];
@@ -456,6 +460,7 @@ fn totals(actor: &mut TransportActor) -> crate::messages::TrafficTotalsRpcEntry 
 #[test]
 fn a_parent_takes_its_childrens_announce_bytes_but_not_their_counts() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _parent = attach(&mut actor, 1);
     for id in [2, 3] {
         let (mut child, _rx) = make_test_interface(&format!("stats_1/client_{id}"));
@@ -479,6 +484,7 @@ fn a_parent_takes_its_childrens_announce_bytes_but_not_their_counts() {
 #[test]
 fn an_auto_interface_counts_its_peers_announces() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let (mut parent, _parent_rx) = make_test_interface("auto");
     parent.inspection = Some(
         crate::messages::InterfaceInspectionSource::new(Default::default).with_identity(
@@ -566,6 +572,7 @@ fn received(actor: &mut TransportActor, id: InterfaceId) -> (u64, u64) {
 #[test]
 fn received_bytes_split_into_accepted_and_filtered() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
     let data = make_data_packet([0x71; 16], 0);
     let len = data.len() as u64;
@@ -610,6 +617,7 @@ fn received_bytes_split_into_accepted_and_filtered() {
 #[test]
 fn a_batched_path_request_is_accepted_without_counting_a_packet() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
     let destination = [0x74; 16];
     actor.inflight_path_requests.insert(destination, now_f64());
@@ -640,6 +648,7 @@ fn an_ifac_failure_is_filtered() {
 #[test]
 fn a_held_announce_is_filtered_then_accepted_on_release() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach(&mut actor, 1);
     let ingress = &mut actor.interfaces.get_mut(&1).unwrap().ingress;
     for _ in 0..50 {

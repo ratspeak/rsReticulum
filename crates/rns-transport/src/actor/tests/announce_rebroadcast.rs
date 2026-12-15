@@ -64,6 +64,7 @@ fn announce(hops: u8) -> (Bytes, [u8; 16]) {
 fn a_queued_announce_heard_again_off_a_shared_medium_skips_that_interface() {
     let _clock = crate::test_clock::Clock::at(1_800_000_000.0);
     let mut hub = hub(&[]);
+    without_stamp_enforcement(&mut hub.actor);
     let (raw, destination) = announce(0);
     inbound(&mut hub.actor, &raw, 1);
     inbound(&mut hub.actor, &raw, 2);
@@ -87,6 +88,7 @@ fn a_queued_announce_heard_again_off_a_shared_medium_skips_that_interface() {
 fn a_copy_heard_on_a_shared_medium_is_still_rebroadcast_there() {
     let _clock = crate::test_clock::Clock::at(1_800_000_000.0);
     let mut hub = hub(&[2]);
+    without_stamp_enforcement(&mut hub.actor);
     let (raw, destination) = announce(0);
     inbound(&mut hub.actor, &raw, 1);
     inbound(&mut hub.actor, &raw, 2);
@@ -111,6 +113,7 @@ fn a_copy_heard_on_a_shared_medium_is_still_rebroadcast_there() {
 fn a_different_announce_for_the_destination_is_not_a_copy() {
     let _clock = crate::test_clock::Clock::at(1_800_000_000.0);
     let mut hub = hub(&[]);
+    without_stamp_enforcement(&mut hub.actor);
     let identity = rns_identity::identity::Identity::new();
     let (current, destination) =
         make_announce_for_with_random_blob(&identity, APP, 0, random_blob(0x01, 5000));
@@ -168,6 +171,7 @@ async fn an_attached_path_response_ignores_the_dedup_set() {
 fn an_unresponsive_path_taken_by_the_same_emission_is_not_rebroadcast() {
     let _clock = crate::test_clock::Clock::at(1_800_000_000.0);
     let mut hub = hub(&[]);
+    without_stamp_enforcement(&mut hub.actor);
     let identity = rns_identity::identity::Identity::new();
     let blob = random_blob(0xA4, 6000);
     let (current, destination) = make_announce_for_with_random_blob(&identity, APP, 1, blob);

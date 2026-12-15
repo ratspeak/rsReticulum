@@ -7,6 +7,7 @@ use super::*;
 #[test]
 fn interface_hop_limiter_drops_at_its_limit() {
     let (mut actor, _tx) = TransportActor::new();
+    without_stamp_enforcement(&mut actor);
     let mut keep = Vec::new();
     for (id, limit) in [(1, Some(1)), (2, Some(0)), (3, None)] {
         let (mut entry, rx) = make_test_interface(&format!("iface{id}"));

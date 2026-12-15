@@ -51,6 +51,7 @@ fn recursive_slow_discovery_retains_authenticated_response_after_fifteen_seconds
         let start = now_f64();
         let clock = crate::test_clock::Clock::at(start);
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         let (requester, mut response_rx) = make_test_interface("requester");
         let (mut radio, mut radio_rx) = make_test_interface("slow radio");
         radio.bitrate = bitrate;
@@ -112,6 +113,7 @@ fn recursive_requesters_share_one_fanout_and_response_reaches_same_radio() {
         let start = now_f64();
         let clock = crate::test_clock::Clock::at(start);
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         let (first, mut first_rx) = make_test_interface("first requester");
         let (mut second, mut second_rx) = make_test_interface("radio requester");
         second.mode = mode;
@@ -155,6 +157,7 @@ fn recursive_expiry_and_signature_are_admission_boundaries_without_tick() {
         let start = now_f64();
         let clock = crate::test_clock::Clock::at(start);
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         let (first, mut first_rx) = make_test_interface("requester");
         let (other, _other_rx) = make_test_interface("upstream");
         actor.interfaces.insert(1, first);
@@ -181,6 +184,7 @@ fn recursive_expiry_and_signature_are_admission_boundaries_without_tick() {
 #[test]
 fn recursive_primary_replacement_keeps_other_waiters_and_single_requesters_retire() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let (first, _first_rx) = make_test_interface("old first requester");
     let (second, mut second_rx) = make_test_interface("other requester");
     let (upstream, _upstream_rx) = make_test_interface("upstream");
@@ -212,6 +216,7 @@ fn recursive_coverage_review_failed_response_target_does_not_block_other_waiter_
         let start = now_f64();
         let _clock = crate::test_clock::Clock::at(start);
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         let (first, first_rx) = make_test_interface_with_capacity("first requester", 1);
         let (healthy, mut healthy_rx) = make_test_interface("healthy requester");
         let (upstream, mut upstream_rx) = make_test_interface_with_capacity("full upstream", 1);
@@ -279,6 +284,7 @@ fn recursive_coverage_review_failed_response_target_does_not_block_other_waiter_
 #[test]
 fn recursive_surviving_requester_retains_refused_egress_until_its_original_deadline() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let (first, _first_rx) = make_test_interface("first");
     let (second, mut second_rx) = make_test_interface("second");
     let (blocked, mut blocked_rx) = make_test_interface_with_capacity("blocked upstream", 1);
@@ -351,6 +357,7 @@ fn recursive_capacity_is_bounded_without_evicting_or_renewing_owners() {
 fn recursive_reset_retires_snapshots_and_unadmitted_work_together() {
     for shared_reset in [false, true] {
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         let (first, _first_rx) = make_test_interface("first");
         let (blocked, mut blocked_rx) = make_test_interface_with_capacity("blocked", 1);
         blocked
@@ -380,6 +387,7 @@ fn recursive_reset_retires_snapshots_and_unadmitted_work_together() {
 #[test]
 fn disabling_transport_revokes_recursive_work_but_preserves_leaf_discovery() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let (first, _first_rx) = make_test_interface("requester");
     let (blocked, mut blocked_rx) = make_test_interface_with_capacity("blocked", 1);
     blocked
@@ -436,6 +444,7 @@ fn transit_slow_proof_survives_its_actual_serialization_but_not_invalid_or_expir
             let start = now_f64();
             let clock = crate::test_clock::Clock::at(start);
             let mut actor = relay();
+            without_stamp_enforcement(&mut actor);
             let (first, mut first_rx) = make_test_interface("initiator");
             let (mut radio, mut radio_rx) = make_test_interface("slow responder radio");
             radio.bitrate = bitrate;

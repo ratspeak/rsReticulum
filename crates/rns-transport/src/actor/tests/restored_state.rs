@@ -42,6 +42,7 @@ fn announce(
 
 fn node(dir: &std::path::Path) -> TransportActor {
     let (mut actor, _) = TransportActor::new();
+    without_stamp_enforcement(&mut actor);
     actor.initialize_storage(dir.to_path_buf());
     let (mut entry, _rx) = make_test_interface("uplink");
     entry.ingress = crate::ingress::IngressController::disabled();
@@ -92,16 +93,19 @@ fn a_restored_path_does_not_shadow_a_newer_stored_ratchet() {
         PacketContext::None,
     );
     let mut before = node(&dir);
+    without_stamp_enforcement(&mut before);
     inbound(&mut before, &first);
     assert!(before.path_table.has_path(&dest));
     before.on_shutdown();
 
     let mut killed = node(&dir);
+    without_stamp_enforcement(&mut killed);
     inbound(&mut killed, &rotated);
     killed.kd.shutdown(&killed.recent_announces, true);
     drop(killed);
 
     let mut restarted = node(&dir);
+    without_stamp_enforcement(&mut restarted);
     assert_eq!(recalled_ratchet(&mut restarted, dest), Some(new));
     restarted.on_shutdown();
     let _ = std::fs::remove_dir_all(dir);
@@ -123,16 +127,19 @@ fn a_restored_path_does_not_shadow_newer_stored_facts() {
     );
     let (fresh, _) = announce(&identity, "restored.facts", None, now, PacketContext::None);
     let mut before = node(&dir);
+    without_stamp_enforcement(&mut before);
     inbound(&mut before, &replay);
     assert!(before.path_table.has_path(&dest));
     before.on_shutdown();
 
     let mut killed = node(&dir);
+    without_stamp_enforcement(&mut killed);
     inbound(&mut killed, &fresh);
     killed.kd.shutdown(&killed.recent_announces, true);
     drop(killed);
 
     let mut restarted = node(&dir);
+    without_stamp_enforcement(&mut restarted);
     let entry = &restarted.recent_announces[&dest];
     assert!(entry.facts_known && !entry.is_path_response);
     restarted.on_shutdown();
@@ -157,11 +164,13 @@ fn a_ratchet_heard_again_after_a_restart_keeps_its_stored_receive_time() {
         PacketContext::None,
     );
     let mut before = node(&dir);
+    without_stamp_enforcement(&mut before);
     inbound(&mut before, &first);
     before.kd.remember_ratchet(dest, ratchet, received);
     before.on_shutdown();
 
     let mut restarted = node(&dir);
+    without_stamp_enforcement(&mut restarted);
     let (again, _) = announce(
         &identity,
         "restored.received",
@@ -189,6 +198,7 @@ fn restarted_with(
     prepare: impl FnOnce(&mut TransportActor),
 ) -> TransportActor {
     let (mut actor, _) = TransportActor::new();
+    without_stamp_enforcement(&mut actor);
     actor.initialize_storage(dir.to_path_buf());
     prepare(&mut actor);
     let (mut entry, _rx) = make_test_interface("uplink");

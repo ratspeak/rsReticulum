@@ -74,6 +74,7 @@ fn as_path_response(announce: &Bytes) -> Bytes {
 #[test]
 fn a_replayed_announce_still_teaches_its_identity() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let (announce, dest) =
         make_announce_for_context(&identity, "identity.replay", 1, PacketContext::None);
@@ -104,6 +105,7 @@ fn a_replayed_announce_still_teaches_its_identity() {
 #[test]
 fn a_replay_refreshes_the_remembered_identity() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let (announce, dest) =
         make_announce_for_context(&identity, "identity.refresh", 1, PacketContext::None);
@@ -129,6 +131,7 @@ fn a_replay_refreshes_the_remembered_identity() {
 #[test]
 fn a_fresh_announce_completes_a_restored_entry() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let (first, dest) =
         make_announce_for_context(&identity, "identity.restored", 3, PacketContext::None);
@@ -153,6 +156,7 @@ fn a_fresh_announce_completes_a_restored_entry() {
 #[test]
 fn a_fresh_announce_after_a_replay_is_not_a_path_response() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let (first, dest) =
         make_announce_for_context(&identity, "identity.first-replay", 2, PacketContext::None);
@@ -171,6 +175,7 @@ fn a_fresh_announce_after_a_replay_is_not_a_path_response() {
 #[test]
 fn a_paused_handler_skips_announces_but_paths_are_learned() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let mut events = subscribe(&mut actor);
     let paused = Arc::clone(&actor.announce_handlers[0].paused);
     paused.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -232,6 +237,7 @@ fn announce_at(
 #[test]
 fn a_ratchetless_announce_keeps_the_remembered_ratchet() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let now = crate::now_f64() as u64;
     let ratchet = [0x5A; 32];
@@ -268,6 +274,7 @@ fn recalled_ratchet(actor: &mut TransportActor, dest: [u8; 16]) -> Option<[u8; 3
 #[test]
 fn remembered_ratchets_expire_after_thirty_days() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let now = crate::now_f64();
     let ratchet = [0x33; 32];
@@ -300,6 +307,7 @@ fn remembered_ratchets_expire_after_thirty_days() {
 #[test]
 fn a_repeated_ratchet_keeps_its_first_receive_time() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let identity = rns_identity::identity::Identity::new();
     let now = crate::now_f64() as u64;
     let ratchet = [0x44; 32];

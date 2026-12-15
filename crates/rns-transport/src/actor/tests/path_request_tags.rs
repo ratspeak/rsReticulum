@@ -78,6 +78,7 @@ impl Fixture {
             Default::default(),
             options,
         );
+        without_stamp_enforcement(&mut actor);
         tx.try_send(TransportMessage::SetTransportIdentity {
             identity_hash: transport_id,
         })

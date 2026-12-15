@@ -149,6 +149,7 @@ fn violations(actor: &TransportActor, id: InterfaceId) -> u64 {
 #[test]
 fn valid_synthesis_installs_a_tunnel_that_collects_announces() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _rx = attach_child(&mut actor, 1, "hub/client_1");
     let (raw, tunnel_id) = synthesis(&Identity::new(), "TCPInterface[Uplink/127.0.0.1:4242]");
     inbound(&mut actor, raw, 1);
@@ -482,6 +483,7 @@ fn interface_stats(
 #[test]
 fn losing_a_tunnel_interface_keeps_paths_through_other_interfaces() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let _tunnel_rx = attach(&mut actor, 1, "hub/client_1");
     let _uplink_rx = attach(&mut actor, 2, "uplink");
     let tunnel_id = [0x77; 32];
@@ -527,6 +529,7 @@ fn losing_a_tunnel_interface_keeps_paths_through_other_interfaces() {
 #[test]
 fn a_replacement_registration_does_not_inherit_the_tunnel_binding() {
     let mut actor = hub();
+    without_stamp_enforcement(&mut actor);
     let (entry, _old_rx) = make_test_interface("hub/client_4");
     actor.handle_message(TransportMessage::RegisterInterface { id: 4, entry });
     let tunnel_id = [0x66; 32];
@@ -580,6 +583,7 @@ fn persisted_tunnels_load_unbound_even_when_their_interface_returns() {
     let tunnel_id = [0x33; 32];
     {
         let mut writer = hub();
+        without_stamp_enforcement(&mut writer);
         writer.storage_dir = Some(dir.clone());
         let _rx = attach(&mut writer, 5, "uplink");
         handle_tunnel(&mut writer.tunnel_table, tunnel_id, 5);
@@ -590,6 +594,7 @@ fn persisted_tunnels_load_unbound_even_when_their_interface_returns() {
     }
 
     let mut reader = hub();
+    without_stamp_enforcement(&mut reader);
     reader.handle_message(TransportMessage::SetStoragePaths {
         storage_dir: dir.clone(),
         role: crate::actor::StorageRole::Owner,

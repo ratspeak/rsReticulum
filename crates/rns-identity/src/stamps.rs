@@ -16,7 +16,7 @@ use rns_crypto::x25519::X25519PrivateKey;
 use sha2::{Digest, Sha256};
 
 pub const WORKBLOCK_EXPAND_CHUNK: usize = 256;
-pub const WORKBLOCK_EXPAND_ROUNDS: usize = 3000;
+pub const WORKBLOCK_EXPAND_ROUNDS: usize = 0;
 pub const STAMP_SIZE: usize = 32;
 /// Size of detached destination and path-request stamps (`Identity.STAMPLENGTH`).
 pub const NETWORK_STAMP_SIZE: usize = 14;

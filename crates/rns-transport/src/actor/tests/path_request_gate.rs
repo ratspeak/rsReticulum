@@ -88,6 +88,7 @@ fn cache_key(raw: &[u8]) -> [u8; 32] {
 #[test]
 fn an_ignored_request_releases_the_gate() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let _full = network(&mut actor, 1, InterfaceMode::Full);
     let _gateway = network(&mut actor, 2, InterfaceMode::Gateway);
     let mut other = network(&mut actor, 3, InterfaceMode::Full);
@@ -110,6 +111,7 @@ fn an_ignored_request_releases_the_gate() {
 #[test]
 fn an_ingress_limited_abort_releases_the_gate() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let _limited = network(&mut actor, 1, InterfaceMode::Gateway);
     actor.interfaces.get_mut(&1).unwrap().ingress = crate::ingress::IngressController::new();
     prime_ingress_pr_burst(&mut actor, 1);
@@ -131,6 +133,7 @@ fn an_ingress_limited_abort_releases_the_gate() {
 #[test]
 fn an_unadmitted_requester_releases_the_gate() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let _inbound_only = network(&mut actor, 1, InterfaceMode::Gateway);
     actor.interfaces.get_mut(&1).unwrap().direction.outbound = false;
     let _gateway = network(&mut actor, 2, InterfaceMode::Gateway);
@@ -147,6 +150,7 @@ fn an_unadmitted_requester_releases_the_gate() {
 #[test]
 fn an_unreadable_cached_announce_releases_the_gate() {
     let mut actor = relay();
+    without_stamp_enforcement(&mut actor);
     let mut requester = network(&mut actor, 1, InterfaceMode::Gateway);
     let _route = network(&mut actor, 2, InterfaceMode::Full);
     let (dest, raw) = known_path(&mut actor, "unreadable", |raw| raw[1] = PATHFINDER_M);
@@ -172,6 +176,7 @@ fn an_unreadable_cached_announce_releases_the_gate() {
 fn a_local_client_is_answered_from_the_table_behind_a_network_request() {
     for transport in [false, true] {
         let mut actor = relay();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = transport;
         let mut client = network(&mut actor, 1, InterfaceMode::Full);
         actor.interfaces.get_mut(&1).unwrap().role = InterfaceRole::LocalClient;

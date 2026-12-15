@@ -47,6 +47,7 @@ fn release_held(actor: &mut TransportActor) {
 #[test]
 fn a_released_held_announce_on_an_ifac_interface_installs_its_path() {
     let (mut actor, _rx) = ifac_hub();
+    without_stamp_enforcement(&mut actor);
     let (announce, destination) = make_valid_announce("held.ifac.release", 1);
     hold(&mut actor, announce, destination);
     let received_before = actor.interfaces[&1].ingress.announces_received();
@@ -72,6 +73,7 @@ fn a_released_held_announce_on_an_ifac_interface_installs_its_path() {
 #[test]
 fn a_wire_announce_without_valid_ifac_is_dropped_and_never_held() {
     let (mut actor, _rx) = ifac_hub();
+    without_stamp_enforcement(&mut actor);
     let ingress = &mut actor.interfaces.get_mut(&1).unwrap().ingress;
     for _ in 0..50 {
         ingress.received_announce();

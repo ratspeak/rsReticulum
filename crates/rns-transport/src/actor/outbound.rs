@@ -961,22 +961,22 @@ impl TransportActor {
                 None,
             );
         } else if self.is_transport_enabled && should_search_unknown {
-            if should_ingress_limit {
-                pathing!(
-                    dest = %hex::encode(requested_dest),
-                    interface_id,
-                    "not forwarding recursive path request — ingress PR burst active"
-                );
-                self.release_path_request_gate(&requested_dest);
-                return;
-            }
-
             // Transport.py: never reached while enforcement drops
             // unstamped requests above.
             if ext.is_none() && self.stamp_policy.stamps_enforced {
                 tracing::error!(
                     dest = %hex::encode(requested_dest),
                     "reached rebroadcast decision for unstamped path request under stamp enforcement"
+                );
+                self.release_path_request_gate(&requested_dest);
+                return;
+            }
+
+            if should_ingress_limit {
+                pathing!(
+                    dest = %hex::encode(requested_dest),
+                    interface_id,
+                    "not forwarding recursive path request — ingress PR burst active"
                 );
                 self.release_path_request_gate(&requested_dest);
                 return;
@@ -1578,6 +1578,7 @@ mod path_request_stamp_tests {
     #[test]
     fn without_enforcement_unstamped_requests_are_counted_and_relayed_as_received() {
         let (mut actor, _a, mut b) = actor_with_two_interfaces(true);
+        actor.stamp_policy.stamps_enforced = false;
         actor.stamp_policy.stamp_prs = false;
         let data = hex::decode(STAMPED_TAG_1).unwrap()[..PR_LENGTH].to_vec();
         actor.handle_inbound_path_request(&data, 1);
@@ -1586,8 +1587,19 @@ mod path_request_stamp_tests {
     }
 
     #[test]
-    fn a_default_transport_relays_unstamped_requests_with_the_lenient_marker() {
+    fn a_default_transport_drops_unstamped_requests() {
         let (mut actor, _a, mut b) = actor_with_two_interfaces(true);
+        let data = hex::decode(STAMPED_TAG_1).unwrap()[..PR_LENGTH].to_vec();
+        actor.handle_inbound_path_request(&data, 1);
+        assert_eq!(received(&actor, 1), 0);
+        assert!(b.try_recv().is_err(), "an unstamped request is not relayed");
+    }
+
+    #[test]
+    fn a_stamping_transport_without_enforcement_relays_unstamped_requests_with_the_lenient_marker()
+    {
+        let (mut actor, _a, mut b) = actor_with_two_interfaces(true);
+        actor.stamp_policy.stamps_enforced = false;
         let data = hex::decode(STAMPED_TAG_1).unwrap()[..PR_LENGTH].to_vec();
         actor.handle_inbound_path_request(&data, 1);
         let relayed = payload(&b.try_recv().expect("relayed without waiting for a stamp"));

@@ -56,6 +56,8 @@ use rns_transport::messages::{
 };
 
 const MAX_PENDING_DESTINATION_ANNOUNCES: usize = 256;
+/// How long an announce asked for in its predecessor's second waits (Destination.py).
+const TIMEBASE_DEFER: std::time::Duration = std::time::Duration::from_millis(2500);
 /// Link proofs and Resource control packets are emitted after local protocol
 /// state has already advanced. Retain a bounded ordered tail when transport
 /// ingress is momentarily full so the peer is not left waiting for evidence
@@ -1047,6 +1049,13 @@ pub struct LinkManager {
     pending_destination_announces: VecDeque<TransportMessage>,
     /// Announces parked while the destination stamp is generated.
     destination_stamps: crate::destination_stamper::DestinationStamps<ParkedAnnounce>,
+    /// Python `Destination.announce_timebase`: the second the latest announce was built.
+    announce_timebase: u64,
+    /// Python `timebase_deferred_waiting`: one announce asked for in that same second waits
+    /// [`TIMEBASE_DEFER`]; another while it waits is dropped.
+    deferred_announce: Option<(std::time::Instant, ParkedAnnounce)>,
+    /// The deferred announce is being sent; it still counts as waiting.
+    releasing_deferred_announce: bool,
     pending_link_control: VecDeque<TransportMessage>,
     pending_endpoint_sends: Vec<crate::link_endpoint::PendingLinkEndpointSend>,
     pending_endpoint_cleanups: Vec<PendingResponderEndpointCleanup>,
@@ -1193,6 +1202,9 @@ impl LinkManager {
             event_rx,
             pending_destination_announces: VecDeque::new(),
             destination_stamps: crate::destination_stamper::DestinationStamps::new(),
+            announce_timebase: 0,
+            deferred_announce: None,
+            releasing_deferred_announce: false,
             pending_link_control: VecDeque::new(),
             pending_endpoint_sends: Vec::new(),
             pending_endpoint_cleanups: Vec::new(),
@@ -1299,6 +1311,9 @@ impl LinkManager {
             event_rx,
             pending_destination_announces: VecDeque::new(),
             destination_stamps: crate::destination_stamper::DestinationStamps::new(),
+            announce_timebase: 0,
+            deferred_announce: None,
+            releasing_deferred_announce: false,
             pending_link_control: VecDeque::new(),
             pending_endpoint_sends: Vec::new(),
             pending_endpoint_cleanups: Vec::new(),
@@ -1590,6 +1605,7 @@ impl LinkManager {
             self.poll_link_endpoints();
             self.flush_pending_link_control();
             self.flush_pending_destination_announces();
+            self.release_deferred_announce();
             self.flush_pending_legacy_terminal_notifications();
             while let Ok(command) = command_rx.try_recv() {
                 if !self.handle_command(command) {
@@ -1619,7 +1635,11 @@ impl LinkManager {
             let wake_at = if self.has_polled_endpoint_work() {
                 std::time::Instant::now() + std::time::Duration::from_millis(10)
             } else {
-                (last_tick + std::time::Duration::from_secs(1)).min(self.inbound_packet_deadline())
+                let next = (last_tick + std::time::Duration::from_secs(1))
+                    .min(self.inbound_packet_deadline());
+                self.deferred_announce
+                    .as_ref()
+                    .map_or(next, |(due, _)| next.min(*due))
             };
             tokio::select! {
                 outcome = self.destination_stamps.recv() => { self.on_destination_stamp(outcome); }
@@ -2893,6 +2913,28 @@ impl LinkManager {
         }
     }
 
+    /// Send the deferred announce once its wait is over. While it is sent it
+    /// still counts as waiting, so a clock that moved back drops it (Destination.py).
+    fn release_deferred_announce(&mut self) {
+        if !self
+            .deferred_announce
+            .as_ref()
+            .is_some_and(|(due, _)| std::time::Instant::now() >= *due)
+        {
+            return;
+        }
+        let Some((_, parked)) = self.deferred_announce.take() else {
+            return;
+        };
+        self.releasing_deferred_announce = true;
+        let _ = self.send_destination_announce(
+            parked.request,
+            parked.app_data.as_deref(),
+            parked.ratchet.as_ref(),
+        );
+        self.releasing_deferred_announce = false;
+    }
+
     fn send_destination_announce(
         &mut self,
         request: AnnounceRequest,
@@ -2925,6 +2967,23 @@ impl LinkManager {
             request,
         };
         let path_response = parked.request.path_response;
+        // Destination.announce (1.6.2): receivers ignore a second announce from
+        // the same second, so it waits once and any further one is dropped.
+        if !path_response && unix_now() as u64 <= self.announce_timebase {
+            if self.deferred_announce.is_some() || self.releasing_deferred_announce {
+                tracing::warn!(
+                    app_name = %parked.request.app_name,
+                    "timebase-equivalent announce with one already deferred, dropping"
+                );
+            } else {
+                tracing::debug!(
+                    app_name = %parked.request.app_name,
+                    "timebase-equivalent announce, deferring"
+                );
+                self.deferred_announce = Some((std::time::Instant::now() + TIMEBASE_DEFER, parked));
+            }
+            return Ok(());
+        }
         match self
             .destination_stamps
             .admit(destination, identity, path_response, parked)
@@ -2994,6 +3053,7 @@ impl LinkManager {
         }
         let announce_ratchet = managed_ratchet.as_ref().or(ratchet);
         let now = unix_now();
+        self.announce_timebase = now as u64;
         let raw = destination.announce_packet_with_ext_at(
             identity,
             app_data,
@@ -9108,6 +9168,20 @@ mod tests {
     }
 
     use super::*;
+
+    /// A request stamped at the default link cost, as 1.6.2 initiators send and
+    /// responders require (`ALWAYS_STAMP_LRS`, `LR_STAMPS_ENFORCED`).
+    fn stamped_initiator(dest_hash: [u8; 16], hops: u8) -> (Link, Vec<u8>) {
+        let policy = rns_link::stamp::LinkStampPolicy::default();
+        let cost = policy.request_cost(None).expect("default policy stamps");
+        let keys = rns_link::stamp::generate_stamped_ephemeral_keys(
+            &dest_hash,
+            cost,
+            &policy.control(cost),
+        )
+        .expect("stamped keys");
+        Link::new_initiator_with_keys(dest_hash, hops, keys, rns_wire::constants::MTU as u32)
+    }
     use rns_identity::identity::LocalKeyBackend;
     use std::sync::{
         Arc, Mutex,
@@ -9746,7 +9820,7 @@ mod tests {
         let mut lm = LinkManager::with_destination(tx, event_rx, &identity, "test.hw", None);
 
         let dest_hash = lm.destination_hash;
-        let (mut initiator, request_data) = Link::new_initiator(dest_hash, 1);
+        let (mut initiator, request_data) = stamped_initiator(dest_hash, 1);
         let raw = link_request_raw(dest_hash, &request_data);
 
         lm.handle_link_request(&raw, 1);
@@ -9814,7 +9888,7 @@ mod tests {
             identity.get_signing_key(),
         );
         let destination_hash = manager.destination_hash;
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
 
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 1);
 
@@ -9837,7 +9911,7 @@ mod tests {
         let (_event_tx, event_rx) = mpsc::channel(16);
         let mut manager =
             LinkManager::new(transport_tx, event_rx, destination_hash, Some(identity_key));
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         let link_id = initiator.link_id;
 
         manager.handle_link_request_with_metrics(
@@ -10273,6 +10347,83 @@ mod tests {
             announce.app_data.as_deref(),
             Some(b"command app data".as_slice())
         );
+    }
+
+    fn timebase_manager() -> (LinkManager, mpsc::Receiver<TransportMessage>) {
+        let (transport_tx, transport_rx) = mpsc::channel(16);
+        let (_event_tx, event_rx) = mpsc::channel(16);
+        let identity = Identity::new();
+        let manager = LinkManager::with_destination(
+            transport_tx,
+            event_rx,
+            &identity,
+            "test.timebase",
+            identity.get_signing_key(),
+        );
+        (manager, transport_rx)
+    }
+
+    fn sent_announces(rx: &mut mpsc::Receiver<TransportMessage>) -> usize {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|message| matches!(message, TransportMessage::Outbound(_)))
+            .count()
+    }
+
+    /// Destination.announce (1.6.2): an announce asked for in its predecessor's
+    /// second waits 2.5 s, one more while it waits is dropped.
+    #[test]
+    fn a_same_second_announce_waits_once_and_another_is_dropped() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_unstamped();
+        let (mut manager, mut rx) = timebase_manager();
+        assert!(manager.handle_command(LinkManagerCommand::Announce));
+        assert_eq!(sent_announces(&mut rx), 1);
+
+        manager.announce_timebase = unix_now() as u64 + 60;
+        assert!(manager.handle_command(LinkManagerCommand::Announce));
+        assert!(manager.handle_command(LinkManagerCommand::Announce));
+        assert_eq!(sent_announces(&mut rx), 0);
+        let (due, _) = manager.deferred_announce.as_ref().expect("one waits");
+        assert!(*due > std::time::Instant::now() + std::time::Duration::from_secs(2));
+
+        manager.release_deferred_announce();
+        assert_eq!(sent_announces(&mut rx), 0, "not before its wait is over");
+        manager.announce_timebase = 0;
+        manager.deferred_announce.as_mut().unwrap().0 = std::time::Instant::now();
+        manager.release_deferred_announce();
+        assert_eq!(sent_announces(&mut rx), 1);
+        assert!(manager.deferred_announce.is_none());
+    }
+
+    #[test]
+    fn a_deferred_announce_still_in_its_predecessors_second_is_dropped() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_unstamped();
+        let (mut manager, mut rx) = timebase_manager();
+        manager.announce_timebase = unix_now() as u64 + 60;
+        assert!(manager.handle_command(LinkManagerCommand::Announce));
+        manager.deferred_announce.as_mut().unwrap().0 = std::time::Instant::now();
+        manager.release_deferred_announce();
+        assert_eq!(sent_announces(&mut rx), 0);
+        assert!(
+            manager.deferred_announce.is_none(),
+            "dropped, not deferred again"
+        );
+    }
+
+    #[test]
+    fn path_responses_are_never_deferred_and_still_set_the_timebase() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_unstamped();
+        let (mut manager, mut rx) = timebase_manager();
+        manager.announce_timebase = unix_now() as u64 + 60;
+        assert!(manager.handle_command(LinkManagerCommand::AnnounceWith {
+            options: DestinationAnnounceOptions {
+                path_response: true,
+                ..DestinationAnnounceOptions::default()
+            },
+            result_tx: None,
+        }));
+        assert_eq!(sent_announces(&mut rx), 1);
+        assert_eq!(manager.announce_timebase, unix_now() as u64);
+        assert!(manager.deferred_announce.is_none());
     }
 
     #[test]
@@ -10898,7 +11049,7 @@ mod tests {
         );
         assert_eq!(manager.destination_hash, destination_hash);
 
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         let raw = link_request_raw(destination_hash, &request_data);
         manager.handle_link_request(&raw, 73);
 
@@ -10950,7 +11101,7 @@ mod tests {
             "endpoint.binding",
             identity.get_signing_key(),
         );
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 41);
         let Ok(TransportMessage::BindLinkEndpoint {
             lifecycle_tx,
@@ -10991,7 +11142,7 @@ mod tests {
             "endpoint.binding",
             identity.get_signing_key(),
         );
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         let link_id = initiator.link_id;
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 73);
         let Ok(TransportMessage::BindLinkEndpoint {
@@ -11067,7 +11218,7 @@ mod tests {
             "endpoint.bind-failure",
             identity.get_signing_key(),
         );
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 99);
 
         let TransportMessage::BindLinkEndpoint {
@@ -11101,7 +11252,7 @@ mod tests {
             "endpoint.bind-terminal-race",
             identity.get_signing_key(),
         );
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         let link_id = initiator.link_id;
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 41);
 
@@ -11216,7 +11367,7 @@ mod tests {
                 "endpoint.bind-conflict",
                 identity.get_signing_key(),
             );
-            let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+            let (initiator, request_data) = stamped_initiator(destination_hash, 1);
             manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 17);
 
             let TransportMessage::BindLinkEndpoint {
@@ -11380,7 +11531,7 @@ mod tests {
             "endpoint.late-bound",
             identity.get_signing_key(),
         );
-        let (initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (initiator, request_data) = stamped_initiator(destination_hash, 1);
         manager.handle_link_request(&link_request_raw(destination_hash, &request_data), 23);
 
         let TransportMessage::BindLinkEndpoint {
@@ -11943,7 +12094,7 @@ mod tests {
         let destination_hash = [0xD7; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
-        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut initiator, request_data) = stamped_initiator(destination_hash, 1);
         let (mut responder, proof) =
             Link::new_responder(&request_data, &identity_key, destination_hash, 1).unwrap();
         let rtt = initiator
@@ -12036,7 +12187,7 @@ mod tests {
         let destination_hash = [0xD9; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
-        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut initiator, request_data) = stamped_initiator(destination_hash, 1);
         let (mut responder, proof) =
             Link::new_responder(&request_data, &identity_key, destination_hash, 1).unwrap();
         let rtt = initiator
@@ -12145,7 +12296,7 @@ mod tests {
         let destination_hash = [0xD8; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
-        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut initiator, request_data) = stamped_initiator(destination_hash, 1);
         let (mut responder, proof) =
             Link::new_responder(&request_data, &identity_key, destination_hash, 1).unwrap();
         let rtt = initiator
@@ -14350,7 +14501,7 @@ mod tests {
         let old_owner = InterfaceOwner::new();
         let destination = [0x72; 16];
         let key = Ed25519PrivateKey::generate();
-        let (initiator, request) = Link::new_initiator(destination, 1);
+        let (initiator, request) = stamped_initiator(destination, 1);
         let id = initiator.link_id;
         let (actor, tx) = TransportActor::new();
         let (driver_tx, mut driver_rx) = mpsc::channel(8);
@@ -17066,7 +17217,7 @@ mod tests {
         let dest_hash = [0xEE; 16];
         let mut lm = LinkManager::new(tx, event_rx, dest_hash, Some(identity_key));
 
-        let (initiator_link, request_data) = Link::new_initiator(dest_hash, 1);
+        let (initiator_link, request_data) = stamped_initiator(dest_hash, 1);
 
         let flags = rns_wire::flags::PacketFlags {
             header_type: rns_wire::flags::HeaderType::Header1,

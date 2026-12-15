@@ -15,6 +15,7 @@ fn registered(
     queue_lengths: InboundQueueLengths,
 ) -> (TransportActor, crate::InterfaceTransportSender) {
     let (mut actor, tx) = TransportActor::new_with_queues(64, 1024, queue_lengths);
+    without_stamp_enforcement(&mut actor);
     let (entry, _wire) = make_test_interface("flooded");
     let sender = crate::InterfaceTransportSender::bind(1, entry.owner.clone(), tx);
     actor.handle_message(TransportMessage::RegisterInterface { id: 1, entry });
@@ -242,6 +243,7 @@ fn a_dropped_ingress_limited_path_request_releases_the_gate() {
 fn an_ingress_limited_path_request_is_not_forwarded_recursively() {
     for limited in [false, true] {
         let (mut actor, tx) = TransportActor::new_with_queues(64, 1024, lengths(8, 8, 8, 8));
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         let (mut entry, _wire) = make_test_interface("requestor");
         entry.mode = InterfaceMode::Gateway;

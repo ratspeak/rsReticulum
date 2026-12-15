@@ -159,7 +159,7 @@ async fn discovery_ids(handle: &ReticulumHandle) -> Vec<u64> {
 async fn attached_discoverable_interfaces_join_and_leave_the_announcer() {
     let (plain, discoverable) = (free_port(), free_port());
     let dir = config_dir(&format!(
-        "[reticulum]\n  share_instance = No\n\n[interfaces]\n  \
+        "[reticulum]\n  share_instance = No\n  static_transport_identity = Yes\n\n[interfaces]\n  \
          [[Plain]]\n    type = TCPServerInterface\n    enabled = no\n    \
          listen_ip = 127.0.0.1\n    listen_port = {plain}\n  \
          [[Published]]\n    type = TCPServerInterface\n    enabled = no\n    discoverable = yes\n    \

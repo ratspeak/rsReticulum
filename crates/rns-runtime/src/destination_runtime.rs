@@ -1166,6 +1166,8 @@ mod tests {
             .unwrap();
         let mut wrong_ratchet = ratchet;
         wrong_ratchet[0] ^= 0xFF;
+        // A second announce in the same second would wait (1.6.2) instead of failing.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert!(matches!(
             registration
                 .handle

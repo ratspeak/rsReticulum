@@ -26,9 +26,14 @@ pub const ANNOUNCE_JOB_INTERVAL_SECS: u64 = 60;
 /// validation when `required_discovery_value` is unset or not positive.
 pub const DEFAULT_STAMP_VALUE: f64 = 16.0;
 
-/// Discovery stamp-workblock expansion rounds (20). A custom stamper must use
-/// the compatible algorithm; the trait does not enforce this constant itself.
-pub const WORKBLOCK_EXPAND_ROUNDS: usize = 20;
+/// Discovery stamp-workblock expansion rounds for generation (0: the infohash
+/// itself, as upstream since 1.6.2). A custom stamper must use the compatible
+/// algorithm; the trait does not enforce this constant itself.
+pub const WORKBLOCK_EXPAND_ROUNDS: usize = 0;
+
+/// Rounds of the legacy expanded workblock still accepted on validation;
+/// upstream drops it in 1.6.3.
+pub const WORKBLOCK_EXPAND_ROUNDS_LEGACY: usize = 20;
 
 /// Fixed discovery stamp length in bytes (32).
 pub const STAMP_SIZE: usize = 32;
@@ -76,7 +81,7 @@ pub const IMPLEMENTATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Advertised-version floors for auto-connect without the unverified opt-in
 /// (sender claims). Upstream trusts only `RNS`; `rsRNS` is a deliberate addition.
 pub const AUTOCONNECT_MINIMUM_VERSIONS: &[(&str, Option<&str>)] =
-    &[("RNS", Some("1.5.7")), (IMPLEMENTATION_NAME, Some("1.5.0"))];
+    &[("RNS", Some("1.6.1")), (IMPLEMENTATION_NAME, Some("1.6.0"))];
 
 /// Age in seconds above which a record becomes `Unknown` (24 hours).
 /// Equality remains `Available`.

@@ -7,8 +7,8 @@ use super::constants::{AUTOCONNECT_INTERFACE_TYPES, AUTOCONNECT_MINIMUM_VERSIONS
 /// Check the advertised type, transport state and implementation/version
 /// against the local auto-connect policy. Only a transport-enabled
 /// `BackboneInterface` is eligible. With `allow_unverified`, any advertised
-/// implementation/version qualifies; otherwise only `RNS` 1.5.7 or later and
-/// `rsRNS` 1.5.0 or later do ([`AUTOCONNECT_MINIMUM_VERSIONS`]). Other or
+/// implementation/version qualifies; otherwise only `RNS` 1.6.1 or later and
+/// `rsRNS` 1.6.0 or later do ([`AUTOCONNECT_MINIMUM_VERSIONS`]). Other or
 /// missing implementations and missing or unparsable versions need the opt-in.
 ///
 /// Comparison uses leading numeric components, as Python's tuples, not full
@@ -71,37 +71,37 @@ mod tests {
         }
     }
 
-    /// Python 1.6.0 auto-connects only to "RNS" 1.5.7 or later
+    /// Python 1.6.2 auto-connects only to "RNS" 1.6.1 or later
     /// (Discovery.py).
     #[test]
-    fn python_backbones_qualify_from_1_5_7() {
-        assert!(qualifies(&backbone(Some("RNS"), Some("1.5.7")), false));
-        assert!(qualifies(&backbone(Some("RNS"), Some("1.5.10")), false));
-        assert!(qualifies(&backbone(Some("RNS"), Some("1.6")), false));
-        assert!(qualifies(&backbone(Some("RNS"), Some("1.5.7rc1")), false));
-        assert!(!qualifies(&backbone(Some("RNS"), Some("1.5.6")), false));
-        assert!(!qualifies(&backbone(Some("RNS"), Some("1.5")), false));
+    fn python_backbones_qualify_from_1_6_1() {
+        assert!(qualifies(&backbone(Some("RNS"), Some("1.6.1")), false));
+        assert!(qualifies(&backbone(Some("RNS"), Some("1.6.10")), false));
+        assert!(qualifies(&backbone(Some("RNS"), Some("1.7")), false));
+        assert!(qualifies(&backbone(Some("RNS"), Some("1.6.1rc1")), false));
+        assert!(!qualifies(&backbone(Some("RNS"), Some("1.6.0")), false));
+        assert!(!qualifies(&backbone(Some("RNS"), Some("1.5.7")), false));
+        assert!(!qualifies(&backbone(Some("RNS"), Some("1.6")), false));
         assert!(!qualifies(&backbone(Some("RNS"), Some("")), false));
         assert!(!qualifies(&backbone(Some("RNS"), Some("next")), false));
         assert!(!qualifies(&backbone(Some("RNS"), None), false));
     }
 
-    /// rsRNS hubs qualify from 1.5.0 without the opt-in; upstream trusts only
+    /// rsRNS hubs qualify from 1.6.0 without the opt-in; upstream trusts only
     /// "RNS", so this is a deliberate difference.
     #[test]
-    fn rust_backbones_qualify_from_1_5_0() {
+    fn rust_backbones_qualify_from_1_6_0() {
         assert_eq!(
             AUTOCONNECT_MINIMUM_VERSIONS,
-            &[("RNS", Some("1.5.7")), ("rsRNS", Some("1.5.0"))]
+            &[("RNS", Some("1.6.1")), ("rsRNS", Some("1.6.0"))]
         );
         for version in [
             crate::discovery::constants::IMPLEMENTATION_VERSION,
-            "1.5.0",
-            "1.5.0rc1",
-            "1.5.0-rc1",
-            "1.5.1",
-            "1.6",
             "1.6.0",
+            "1.6.0rc1",
+            "1.6.0-rc1",
+            "1.6.1",
+            "1.7",
             "2.0.0",
         ] {
             assert!(
@@ -116,13 +116,13 @@ mod tests {
     #[test]
     fn everything_else_needs_the_unverified_opt_in() {
         for info in [
-            backbone(Some("rsRNS"), Some("1.4.9")),
+            backbone(Some("rsRNS"), Some("1.5.5")),
             backbone(Some("rsRNS"), Some("1.4.0")),
-            backbone(Some("rsRNS"), Some("1.5")),
+            backbone(Some("rsRNS"), Some("1.6")),
             backbone(Some("rsRNS"), Some("")),
             backbone(Some("rsRNS"), Some("next")),
             backbone(Some("rsRNS"), None),
-            backbone(Some("RNS"), Some("1.5.6")),
+            backbone(Some("RNS"), Some("1.6.0")),
             backbone(Some("RNS"), None),
             backbone(Some("MeshChatX"), Some("9.9.9")),
             backbone(Some("rsrns"), Some("1.6.0")),

@@ -140,6 +140,10 @@ fn write_origin_config(tmp: &TempDir, shared_port: u16, control_port: u16, link_
          rpc_key = 5252525252525252525252525252525252525252525252525252525252525252\n\
          enable_transport = No\n\
          \n\
+         [stamps]\n\
+         # Accept the responder's cheap stamp; 1.6.2 enforces the required cost.\n\
+         destination_cost = 6\n\
+         \n\
          [logging]\n\
          loglevel = 1\n\
          \n\

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Follows Reticulum 1.6.2's stamp rules by default: announces, path requests and link requests are checked against their stamp costs, and link requests are always stamped (`StampPolicy`, `LinkStampPolicy`). Embedders can still set their own policy.
+- Interface discovery stamps are made over the info hash itself, as 1.6.2 makes them, and the earlier form is still accepted. `RNS.Stamps`' default workblock (`WORKBLOCK_EXPAND_ROUNDS`) is the non-expanded one.
+- Discovery auto-connects to Backbone hubs on RNS 1.6.1 or rsRNS 1.6.0 and later.
+- A discoverable interface is published from a transport instance or one with a static transport identity, and a warning names any other.
+- Announces from one destination are spaced at least a second apart: one asked for in the same second waits 2.5 s.
+- Outgoing Resources are registered before their advertisement leaves, and concurrent link-request stamps share the CPUs between them.
+
 ## 1.5.5 - 2026-12-14
 
 - Local Network manages its connection better in the background (`mobile-throttle`): presence checks follow the background beacon rate, so links stay steady while the app rests and the phone does less work.

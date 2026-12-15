@@ -3985,21 +3985,6 @@ impl ReticulumConfig {
             }
         }
 
-        // Python promotes the identity while synthesizing a discoverable
-        // interface (Reticulum.py).
-        if !rc.enable_transport
-            && !rc.static_transport_identity
-            && config
-                .subsections("interfaces")
-                .iter()
-                .any(|(_, section)| section.get_bool("discoverable") == Some(true))
-        {
-            tracing::warn!(
-                "Discoverable interface was configured, enabling static transport identity on non-transport instance"
-            );
-            rc.static_transport_identity = true;
-        }
-
         if let Some(sec) = config.section("logging") {
             if let Some(level) = config_int("logging", sec, "loglevel")? {
                 rc.loglevel = level.clamp(0, 8) as i32;
@@ -4053,6 +4038,13 @@ fn misplaced_hop_limiter_warning(reticulum: &ConfigSection) -> Option<&'static s
 /// `static_transport_identity` is unset.
 fn uses_ephemeral_transport_identity(rc: &ReticulumConfig) -> bool {
     !rc.enable_transport && !rc.static_transport_identity
+}
+
+/// Python 1.6.2 Reticulum.py: an instance with an ephemeral transport identity
+/// refuses `discoverable = yes`, so those interfaces are not announced or
+/// mode-corrected and their `discovery_*` keys are not read.
+fn discovery_permitted(rc: &ReticulumConfig) -> bool {
+    !uses_ephemeral_transport_identity(rc)
 }
 
 /// Python 1.3.8 Transport.py: per-boot random hop delta,
@@ -4796,16 +4788,17 @@ pub async fn init_with_policy_holding(
         tracing::debug!("synthesized {} interfaces from config", interfaces.len());
     }
     for iface_config in &mut interfaces {
-        apply_discovery_mode_autocorrect(&config, iface_config);
+        apply_discovery_mode_autocorrect(&config, iface_config, discovery_permitted(&rc));
     }
     let interfaces = interfaces;
 
     let discovery_runtime = Arc::new(DiscoveryRuntime::default());
     discovery_runtime.announcer_configured.store(
-        config
-            .subsections("interfaces")
-            .iter()
-            .any(|(_, section)| section.get_bool("discoverable") == Some(true)),
+        discovery_permitted(&rc)
+            && config
+                .subsections("interfaces")
+                .iter()
+                .any(|(_, section)| section.get_bool("discoverable") == Some(true)),
         Ordering::Release,
     );
     if let Ok(store) = DiscoveryStore::open(&paths.storage_dir) {
@@ -5449,6 +5442,7 @@ impl<'a> InterfaceStarter<'a> {
             iface_config,
             &post_init,
             self.rc.enable_transport,
+            discovery_permitted(self.rc),
             &self.rc.stamps,
         )
         .map_err(|error| InterfaceStartupAbort::Unwound(ReticulumError::Config(error)))?;
@@ -7715,13 +7709,15 @@ fn interface_config_mode_mut(
 fn apply_discovery_mode_autocorrect(
     config: &Config,
     iface_config: &mut interface_factory::InterfaceConfig,
+    discovery_permitted: bool,
 ) {
     use rns_interface::traits::InterfaceMode;
 
     let Some(section) = interface_section(config, iface_config) else {
         return;
     };
-    if !section.get_bool("discoverable").unwrap_or(false)
+    if !discovery_permitted
+        || !section.get_bool("discoverable").unwrap_or(false)
         || section.get_bool("ignore_config_warnings").unwrap_or(false)
     {
         return;
@@ -7786,6 +7782,7 @@ fn discovery_config_for_interface(
     iface_config: &interface_factory::InterfaceConfig,
     post_init: &interface_factory::InterfacePostInit,
     transport_enabled: bool,
+    discovery_permitted: bool,
     stamps: &rns_transport::stamps::StampPolicy,
 ) -> Result<Option<DiscoveryInterfaceConfig>, ConfigError> {
     let Some(section) = interface_section(config, iface_config) else {
@@ -7810,6 +7807,12 @@ fn discovery_config_for_interface(
             .transpose()
     };
     if bool_key("discoverable")? != Some(true) {
+        return Ok(None);
+    }
+    if !discovery_permitted {
+        tracing::warn!(
+            "The interface \"{iface_name}\" was configured discoverable, but this instance has transport disabled and is using an ephemeral transport identity. To make interfaces discoverable on a non-transport instance, add \"static_transport_identity = yes\" to the [reticulum] section."
+        );
         return Ok(None);
     }
 
@@ -8235,6 +8238,8 @@ async fn run_discovery_publisher(
     };
     crate::destination_stamper::load_stored_stamp(&mut discovery_destination, announce_identity);
     let mut discovery_stamps = crate::destination_stamper::DestinationStamps::<()>::new();
+    // Destination.announce (1.6.2): no two announces from one destination in the same second.
+    let mut announce_timebase = 0u64;
     let mut registered: HashMap<u64, Option<String>> = HashMap::new();
     // Python's last_discovery_announce and job sleep (Discovery.py).
     let mut last_announce: HashMap<u64, tokio::time::Instant> = HashMap::new();
@@ -8473,6 +8478,9 @@ async fn run_discovery_publisher(
             };
             let request = publication.prepared.request();
             let wire_now = unix_now();
+            if wire_now as u64 <= announce_timebase {
+                continue;
+            }
             match rns_identity::destination::AnnounceTime::new(wire_now as u64, wire_now).and_then(
                 |time| {
                     discovery_destination.announce_packet_with_ext_at(
@@ -8487,6 +8495,7 @@ async fn run_discovery_publisher(
                 },
             ) {
                 Ok(raw) => {
+                    announce_timebase = wire_now as u64;
                     // A full admission lane is retried on the next bounded
                     // tick without repeating proof-of-work or logging each poll.
                     if let Ok(pending) = handle.announce_dispatch.try_dispatch(
@@ -9200,7 +9209,11 @@ async fn attach_interface_section(
     interface_factory::validate_stamp_costs(name, section).map_err(|e| e.to_string())?;
     let mut iface_config =
         interface_factory::synthesize_interface(name, section).map_err(|e| e.to_string())?;
-    apply_discovery_mode_autocorrect(config, &mut iface_config);
+    apply_discovery_mode_autocorrect(
+        config,
+        &mut iface_config,
+        discovery_permitted(&handle.config),
+    );
     let mut post_init =
         get_post_init_for_config(config, &iface_config).map_err(|e| e.to_string())?;
     finalize_post_init(&mut post_init, &handle.config);
@@ -9211,6 +9224,7 @@ async fn attach_interface_section(
         &iface_config,
         &post_init,
         handle.config.enable_transport,
+        discovery_permitted(&handle.config),
         &handle.config.stamps,
     )
     .map_err(|e| e.to_string())?;
@@ -15497,6 +15511,10 @@ loglevel = 7
             Default::default(),
             options,
         );
+        tx.try_send(TransportMessage::SetStampPolicy {
+            policy: crate::destination_stamper::test_settings::unstamped_policy(),
+        })
+        .unwrap();
         tx.try_send(TransportMessage::SetTransportIdentity {
             identity_hash: handle.transport_identity.hash,
         })
@@ -16215,6 +16233,7 @@ loglevel = 7
                     &interfaces[0],
                     &post_init,
                     true,
+                    true,
                     &rns_transport::stamps::StampPolicy::default(),
                 )
                 .unwrap()
@@ -16239,6 +16258,7 @@ loglevel = 7
                 &config,
                 &interfaces[0],
                 &post_init,
+                true,
                 true,
                 &rns_transport::stamps::StampPolicy::default(),
             )
@@ -16278,6 +16298,7 @@ loglevel = 7
                 &interfaces[0],
                 &post_init,
                 true,
+                true,
                 &rns_transport::stamps::StampPolicy::default(),
             )
             .unwrap()
@@ -16302,6 +16323,7 @@ loglevel = 7
                 &config,
                 &interfaces[0],
                 &post_init,
+                true,
                 true,
                 &rns_transport::stamps::StampPolicy::default(),
             )
@@ -16351,6 +16373,7 @@ loglevel = 7
             &interfaces[0],
             &post_init,
             true,
+            true,
             &rns_transport::stamps::StampPolicy::default(),
         )
         .unwrap()
@@ -16384,6 +16407,7 @@ loglevel = 7
                 &config,
                 &interfaces[0],
                 &post_init,
+                true,
                 true,
                 &rns_transport::stamps::StampPolicy::default(),
             )
@@ -16490,7 +16514,7 @@ loglevel = 7
         };
         let mut config = ReticulumConfig::default();
         for admitted in [
-            record("BackboneInterface", Some("RNS"), Some("1.6.0")),
+            record("BackboneInterface", Some("RNS"), Some("1.6.1")),
             record(
                 "BackboneInterface",
                 Some("rsRNS"),
@@ -16505,8 +16529,8 @@ loglevel = 7
         }
         for rejected in [
             record("TCPServerInterface", Some("RNS"), Some("1.5.5")),
-            record("BackboneInterface", Some("RNS"), Some("1.5.6")),
-            record("BackboneInterface", Some("rsRNS"), Some("1.4.0")),
+            record("BackboneInterface", Some("RNS"), Some("1.6.0")),
+            record("BackboneInterface", Some("rsRNS"), Some("1.5.5")),
             record("BackboneInterface", Some("MeshChatX"), Some("9.9.9")),
             record("BackboneInterface", None, None),
         ] {
@@ -16653,7 +16677,7 @@ loglevel = 7
                      discoverable = yes\n";
         let config = Config::parse(input).unwrap();
         let mut interfaces = synthesize_interfaces(&config, None).unwrap();
-        apply_discovery_mode_autocorrect(&config, &mut interfaces[0]);
+        apply_discovery_mode_autocorrect(&config, &mut interfaces[0], true);
         match &interfaces[0] {
             interface_factory::InterfaceConfig::TcpServer(c) => {
                 assert_eq!(c.mode, InterfaceMode::Gateway);
@@ -16671,7 +16695,7 @@ loglevel = 7
                          ignore_config_warnings = yes\n";
         let config = Config::parse(opted_out).unwrap();
         let mut interfaces = synthesize_interfaces(&config, None).unwrap();
-        apply_discovery_mode_autocorrect(&config, &mut interfaces[0]);
+        apply_discovery_mode_autocorrect(&config, &mut interfaces[0], true);
         match &interfaces[0] {
             interface_factory::InterfaceConfig::TcpServer(c) => {
                 assert_eq!(c.mode, InterfaceMode::Full, "opt-out keeps configured mode");
@@ -16853,7 +16877,7 @@ egress_control = Yes
         // discovery mode and must not be auto-corrected.
         let config = Config::parse(&format!("{base}discoverable = yes\n")).unwrap();
         let mut interfaces = synthesize_interfaces(&config, None).unwrap();
-        apply_discovery_mode_autocorrect(&config, &mut interfaces[0]);
+        apply_discovery_mode_autocorrect(&config, &mut interfaces[0], true);
         assert_eq!(
             *interface_config_mode_mut(&mut interfaces[0]),
             rns_interface::traits::InterfaceMode::Internal
@@ -16864,7 +16888,7 @@ egress_control = Yes
         ))
         .unwrap();
         let mut interfaces = synthesize_interfaces(&config, None).unwrap();
-        apply_discovery_mode_autocorrect(&config, &mut interfaces[0]);
+        apply_discovery_mode_autocorrect(&config, &mut interfaces[0], true);
         assert_eq!(
             *interface_config_mode_mut(&mut interfaces[0]),
             rns_interface::traits::InterfaceMode::Internal
@@ -18418,6 +18442,7 @@ egress_control = Yes
         let mut policy = rns_transport::stamps::StampPolicy {
             stamp_prs: true,
             stamps_enforced: true,
+            lr_stamps_enforced: false,
             ..Default::default()
         };
         apply_stamps_section(&mut policy, config.section("stamps").unwrap()).unwrap();

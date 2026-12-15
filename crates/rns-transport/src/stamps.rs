@@ -1,7 +1,7 @@
 //! Network stamp policy: the switches and costs Python keeps on `Transport`.
 //!
 //! Python reference: `RNS/Transport.py` and the `[stamps]` parser in
-//! `RNS/Reticulum.py` (1.6.1).
+//! `RNS/Reticulum.py` (1.6.2).
 
 pub use rns_identity::stamps::{LINK_COST_CAP, STAMP_COST_CAP};
 
@@ -17,9 +17,9 @@ pub const STAMPER_AN_QUEUE_LENGTH: usize = 32;
 pub struct StampPolicy {
     /// Python `STAMPS_ENABLED`: check for and validate stamps.
     pub stamps_enabled: bool,
-    /// Python `STAMPS_ENFORCED`.
+    /// Python `STAMPS_ENFORCED`, on by default since 1.6.2.
     pub stamps_enforced: bool,
-    /// Python `LR_STAMPS_ENFORCED`.
+    /// Python `LR_STAMPS_ENFORCED`, on by default since 1.6.2.
     pub lr_stamps_enforced: bool,
     /// Python `STAMP_DESTINATIONS`, on by default since 1.6.1.
     pub stamp_destinations: bool,
@@ -27,7 +27,7 @@ pub struct StampPolicy {
     pub stamp_prs: bool,
     /// Python `STAMP_LRS`.
     pub stamp_lrs: bool,
-    /// Python `ALWAYS_STAMP_LRS`.
+    /// Python `ALWAYS_STAMP_LRS`, on by default since 1.6.2.
     pub always_stamp_lrs: bool,
     /// Python `DESTINATION_COST`.
     pub destination_cost: f64,
@@ -49,12 +49,12 @@ impl Default for StampPolicy {
     fn default() -> Self {
         Self {
             stamps_enabled: true,
-            stamps_enforced: false,
-            lr_stamps_enforced: false,
+            stamps_enforced: true,
+            lr_stamps_enforced: true,
             stamp_destinations: true,
             stamp_prs: true,
             stamp_lrs: true,
-            always_stamp_lrs: false,
+            always_stamp_lrs: true,
             destination_cost: 23.5,
             destination_value: 25.0,
             pr_cost: 15.8,
@@ -129,12 +129,12 @@ mod tests {
     fn default_matches_python_transport_defaults() {
         let p = StampPolicy::default();
         assert!(p.stamps_enabled);
-        assert!(!p.stamps_enforced);
-        assert!(!p.lr_stamps_enforced);
+        assert!(p.stamps_enforced);
+        assert!(p.lr_stamps_enforced);
         assert!(p.stamp_destinations);
         assert!(p.stamp_prs);
         assert!(p.stamp_lrs);
-        assert!(!p.always_stamp_lrs);
+        assert!(p.always_stamp_lrs);
         assert_eq!(p.destination_cost, 23.5);
         assert_eq!(p.destination_value, 25.0);
         assert_eq!(p.pr_cost, 15.8);
@@ -171,8 +171,11 @@ mod tests {
         };
         p.enable_stamping();
         assert!(p.stamp_destinations && p.stamp_prs && p.stamp_lrs);
-        assert!(!p.stamps_enforced && !p.lr_stamps_enforced);
-        let mut p = StampPolicy::default();
+        let mut p = StampPolicy {
+            stamps_enforced: false,
+            lr_stamps_enforced: false,
+            ..StampPolicy::default()
+        };
         p.enforce();
         assert!(p.stamps_enforced && p.lr_stamps_enforced);
     }

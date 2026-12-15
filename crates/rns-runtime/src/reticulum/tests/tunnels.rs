@@ -30,15 +30,28 @@ fn config_dir(tag: &str, config: &str) -> PathBuf {
     dir
 }
 
+/// Tunnel tests feed unstamped announces, which 1.6.2 transports drop.
 async fn start(dir: &Path) -> ReticulumHandle {
-    init(
+    let handle = init(
         Some(dir.to_str().unwrap()),
         None,
         ShutdownSignal::new(),
         Arc::new(AtomicBool::new(true)),
     )
     .await
-    .unwrap()
+    .unwrap();
+    handle
+        .transport_tx
+        .send(TransportMessage::SetStampPolicy {
+            policy: rns_transport::stamps::StampPolicy {
+                stamps_enforced: false,
+                lr_stamps_enforced: false,
+                ..handle.config.stamps.clone()
+            },
+        })
+        .await
+        .unwrap();
+    handle
 }
 
 /// `[reticulum]` keys for a shared instance of its own: a unique name where

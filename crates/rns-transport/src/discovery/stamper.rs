@@ -1,10 +1,10 @@
 //! Proof-of-work stamper for discovery announces.
 //!
 //! [`RnsDiscoveryStamper`] is the stamp construction upstream uses
-//! (`self.stamper = RNS.Stamps`, Discovery.py at 1.6.1): a 32-byte stamp over
-//! a 20-round workblock of the info hash, with fractional values. Receivers
-//! also accept a stamp over the info hash itself, the non-expanded form
-//! upstream senders move to. The trait remains so embedders can substitute an
+//! (`self.stamper = RNS.Stamps`, Discovery.py at 1.6.2): a 32-byte stamp over
+//! the info hash itself, with fractional values. Receivers also accept the
+//! legacy stamp over a 20-round workblock, until upstream drops it in 1.6.3.
+//! The trait remains so embedders can substitute an
 //! implementation; methods are synchronous and callers choose where expensive
 //! generation runs.
 
@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 
 use rns_identity::stamps::{self, StampControl};
 
-use super::constants::{STAMP_SIZE, WORKBLOCK_EXPAND_ROUNDS};
+use super::constants::{STAMP_SIZE, WORKBLOCK_EXPAND_ROUNDS, WORKBLOCK_EXPAND_ROUNDS_LEGACY};
 
 /// Upstream `POOLING_THRESHOLD_COST`: costs from here on search in parallel.
 pub const POOLING_THRESHOLD_COST: f64 = 14.0;
@@ -57,6 +57,10 @@ pub struct RnsDiscoveryStamper;
 impl RnsDiscoveryStamper {
     fn workblock(infohash: &[u8; 32]) -> Vec<u8> {
         stamps::stamp_workblock(infohash, WORKBLOCK_EXPAND_ROUNDS)
+    }
+
+    fn legacy_workblock(infohash: &[u8; 32]) -> Vec<u8> {
+        stamps::stamp_workblock(infohash, WORKBLOCK_EXPAND_ROUNDS_LEGACY)
     }
 }
 
@@ -103,7 +107,7 @@ impl DiscoveryStamper for RnsDiscoveryStamper {
         }
     }
 
-    /// Value over the 20-round workblock, the form this stamper generates.
+    /// Value over the workblock this stamper generates with.
     fn value(&self, infohash: &[u8; 32], stamp: &[u8]) -> f64 {
         stamps::stamp_value(&Self::workblock(infohash), stamp)
     }
@@ -112,8 +116,8 @@ impl DiscoveryStamper for RnsDiscoveryStamper {
         self.validate(infohash, stamp, required_value).is_some()
     }
 
-    /// Upstream 1.6.1 order: the non-expanded workblock, then the 20-round
-    /// one; the value comes from the workblock that passed.
+    /// Upstream 1.6.2 order: the non-expanded workblock, then the legacy
+    /// 20-round one; the value comes from the workblock that passed.
     fn validate(&self, infohash: &[u8; 32], stamp: &[u8], required_value: f64) -> Option<f64> {
         let passes = |workblock: &[u8]| {
             stamps::stamp_valid(stamp, required_value, workblock).unwrap_or(false)
@@ -121,7 +125,7 @@ impl DiscoveryStamper for RnsDiscoveryStamper {
         if passes(infohash) {
             return Some(stamps::stamp_value(infohash, stamp));
         }
-        let workblock = Self::workblock(infohash);
+        let workblock = Self::legacy_workblock(infohash);
         passes(&workblock).then(|| stamps::stamp_value(&workblock, stamp))
     }
 }
@@ -168,6 +172,19 @@ mod tests {
         if above <= stamps::STAMP_COST_CAP {
             assert!(!RnsDiscoveryStamper.valid(&ih, &stamp, above));
         }
+    }
+
+    #[test]
+    fn generated_stamps_are_over_the_infohash_itself() {
+        let ih = infohash(b"non-expanded");
+        let stamp = RnsDiscoveryStamper
+            .generate(&ih, 8.0, &StampControl::default())
+            .unwrap();
+        assert!(stamps::stamp_valid(&stamp, 8.0, &ih).unwrap());
+        assert_eq!(
+            RnsDiscoveryStamper.value(&ih, &stamp),
+            stamps::stamp_value(&ih, &stamp)
+        );
     }
 
     #[test]

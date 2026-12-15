@@ -2630,6 +2630,15 @@ fn mode_discovers_unknown_paths(mode: InterfaceMode) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Upstream 1.6.1's stamp switches, for tests about something else that feed
+    /// unstamped announces, path requests or link requests: 1.6.2 enforces stamps
+    /// and always stamps link requests by default.
+    pub(crate) fn without_stamp_enforcement(actor: &mut TransportActor) {
+        actor.stamp_policy.stamps_enforced = false;
+        actor.stamp_policy.lr_stamps_enforced = false;
+        actor.stamp_policy.always_stamp_lrs = false;
+    }
+
     mod announce_admission;
     mod announce_identity;
     mod announce_ingress;
@@ -3478,6 +3487,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x77; 16]);
         actor.storage_dir = Some(dir.clone());
@@ -3903,6 +3913,7 @@ mod tests {
     #[test]
     fn test_announce_propagation() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         // Only transport-enabled nodes rebroadcast announces.
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0xAB; 16]);
@@ -3943,6 +3954,7 @@ mod tests {
     #[test]
     fn test_announce_not_rebroadcast_without_transport() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         // transport disabled (default) — should NOT rebroadcast
         let (entry1, mut _rx1) = make_test_interface("iface1");
         let (entry2, mut rx2) = make_test_interface("iface2");
@@ -5860,6 +5872,7 @@ mod tests {
     #[test]
     fn suppressed_path_owner_does_not_reclaim_route_during_rediscovery() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (auto_entry, _auto_rx) = make_test_interface("Local Network");
         let (tcp_entry, _tcp_rx) = make_test_interface("TCP peer");
         actor.interfaces.insert(1, auto_entry);
@@ -5954,6 +5967,7 @@ mod tests {
     #[test]
     fn test_ifac_inbound_verify() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true; // rebroadcast requires transport
         let ifac_key = rns_identity::ifac::derive_ifac_key(Some("test"), Some("pass")).unwrap();
         let ifac_size = 4;
@@ -6344,6 +6358,7 @@ mod tests {
     #[test]
     fn test_valid_announce_accepted() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         actor.interfaces.insert(1, entry1);
 
@@ -6391,6 +6406,7 @@ mod tests {
         );
 
         let (mut destination_blackholed_actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut destination_blackholed_actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         destination_blackholed_actor.interfaces.insert(1, entry1);
         destination_blackholed_actor
@@ -6411,6 +6427,7 @@ mod tests {
         );
 
         let (mut identity_blackholed_actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut identity_blackholed_actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         identity_blackholed_actor.interfaces.insert(1, entry1);
         identity_blackholed_actor.blackhole_table.add_with_reason(
@@ -6533,6 +6550,7 @@ mod tests {
     #[test]
     fn test_replayed_announce_random_blob_does_not_replace_path() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         let (entry1, _rx1) = make_test_interface("iface1");
         let (entry2, _rx2) = make_test_interface("iface2");
@@ -6602,6 +6620,7 @@ mod tests {
     #[test]
     fn test_newer_equal_or_higher_hop_announce_replaces_path() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         let (entry2, _rx2) = make_test_interface("iface2");
         actor.interfaces.insert(1, entry1);
@@ -6656,6 +6675,7 @@ mod tests {
     #[test]
     fn test_older_higher_hop_announce_waits_for_expiry_or_unresponsive_path() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         let (entry2, _rx2) = make_test_interface("iface2");
         actor.interfaces.insert(1, entry1);
@@ -6716,6 +6736,7 @@ mod tests {
     #[test]
     fn test_unresponsive_path_accepts_same_timebase_higher_hop_replay() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         let (entry2, _rx2) = make_test_interface("iface2");
         actor.interfaces.insert(1, entry1);
@@ -7174,6 +7195,7 @@ mod tests {
     #[test]
     fn test_header2_announce_learns_next_hop() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         actor.interfaces.insert(1, entry1);
 
@@ -7199,6 +7221,7 @@ mod tests {
     #[test]
     fn test_tunnel_learned_header2_announce_records_full_metadata() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         actor.interfaces.insert(1, entry1);
 
@@ -7370,6 +7393,7 @@ mod tests {
     #[test]
     fn test_header1_announce_learns_path_no_next_hop() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, _rx1) = make_test_interface("iface1");
         actor.interfaces.insert(1, entry1);
 
@@ -7395,6 +7419,7 @@ mod tests {
     #[test]
     fn test_announce_then_outbound_wrapping_chain() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry1, mut rx1) = make_test_interface("iface1");
         actor.interfaces.insert(1, entry1);
 
@@ -7643,8 +7668,11 @@ mod tests {
     #[test]
     fn test_peer_hub_client_full_relay_chain() {
         let (mut peer, _peer_tx) = TransportActor::new();
+        without_stamp_enforcement(&mut peer);
         let (mut hub, _hub_tx) = TransportActor::new();
+        without_stamp_enforcement(&mut hub);
         let (mut client, _client_tx) = TransportActor::new();
+        without_stamp_enforcement(&mut client);
 
         hub.is_transport_enabled = true; // Hub is transport node
         let hub_transport_id = [0xA1; 16];
@@ -8260,6 +8288,7 @@ mod tests {
     #[test]
     fn test_inbound_announce_flood_engages_ingress_hold() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (entry_in, _rx_in) = make_test_interface("flooded_iface");
@@ -8302,6 +8331,7 @@ mod tests {
     #[test]
     fn test_path_request_destination_bypasses_ingress_hold() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (entry_in, _rx_in) = make_test_interface("path_req_iface");
@@ -8411,6 +8441,7 @@ mod tests {
     #[test]
     fn test_known_reannounce_bypasses_ingress_hold() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (entry_in, _rx_in) = make_test_interface("known_reannounce_iface");
@@ -8471,6 +8502,7 @@ mod tests {
     #[test]
     fn test_known_path_response_bypasses_ingress_hold_but_unknown_is_held() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (entry_in, _rx_in) = make_test_interface("path_response_ingress_iface");
@@ -9965,6 +9997,7 @@ mod tests {
         // Sanity check that the hot path — receiving an announce that
         // inserts a path_table entry — actually flips the dirty flag.
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
@@ -10930,6 +10963,7 @@ mod tests {
     #[test]
     fn announce_hop_cap_boundary_after_inbound_adjustment() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (iface, _rx) = make_test_interface("wire");
         actor.interfaces.insert(1, iface);
 
@@ -11133,6 +11167,7 @@ mod tests {
         assert!(mode_discovers_unknown_paths(InterfaceMode::Internal));
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut full, _full_rx) = make_test_interface("full");
@@ -11502,6 +11537,7 @@ mod tests {
     #[test]
     fn boundary_requester_searches_boundary_and_gateway_interfaces() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut boundary, mut boundary_rx) = make_test_interface("boundary");
@@ -11570,6 +11606,7 @@ mod tests {
     #[test]
     fn inbound_path_request_dedupes_by_destination_and_tag() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut gateway, _gateway_rx) = make_test_interface("gateway");
@@ -11646,6 +11683,7 @@ mod tests {
     #[test]
     fn duplicate_path_requests_do_not_count_toward_ingress_frequency() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut gateway, _gateway_rx) = make_test_interface("gateway");
@@ -11708,6 +11746,7 @@ mod tests {
     #[test]
     fn pr_ingress_burst_does_not_block_local_destination_response() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut gateway, _gateway_rx) = make_test_interface("gateway");
@@ -11741,6 +11780,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
         actor.storage_dir = Some(dir.clone());
@@ -11799,6 +11839,7 @@ mod tests {
     #[test]
     fn pr_ingress_burst_does_not_block_local_client_forwarding() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.stamp_policy.stamp_prs = false;
 
         let (mut local_client, _local_rx) = make_test_interface("SharedInstanceServer/client_6");
@@ -11820,6 +11861,7 @@ mod tests {
     #[test]
     fn recursive_path_request_egress_limit_skips_only_limited_interface() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut requestor, _requestor_rx) = make_test_interface("requestor");
@@ -11845,6 +11887,7 @@ mod tests {
     #[test]
     fn recursive_path_request_egress_limit_is_inactive_by_default() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut requestor, _requestor_rx) = make_test_interface("requestor");
@@ -11892,6 +11935,7 @@ mod tests {
     #[test]
     fn recursive_path_request_updates_announce_cap_window() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut requestor, _requestor_rx) = make_test_interface("requestor");
@@ -11914,6 +11958,7 @@ mod tests {
     #[test]
     fn outgoing_path_request_frequency_counts_direct_forwarded_and_recursive_sends() {
         let (mut direct, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut direct);
         direct.stamp_policy.stamp_prs = false;
         let (direct_iface, mut direct_rx) = make_test_interface("direct");
         direct.interfaces.insert(1, direct_iface);
@@ -11932,6 +11977,7 @@ mod tests {
         );
 
         let (mut forwarded, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut forwarded);
         forwarded.stamp_policy.stamp_prs = false;
         let (mut local_client, _local_rx) = make_test_interface("SharedInstanceServer/client_7");
         local_client.role = InterfaceRole::LocalClient;
@@ -11953,6 +11999,7 @@ mod tests {
         );
 
         let (mut recursive, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut recursive);
         recursive.stamp_policy.stamp_prs = false;
         recursive.is_transport_enabled = true;
         let (mut requestor, _requestor_rx) = make_test_interface("requestor");
@@ -11983,6 +12030,7 @@ mod tests {
     #[test]
     fn recursive_path_request_rewrites_requestor_transport_id() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.stamp_policy.stamp_prs = false;
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
@@ -12018,6 +12066,7 @@ mod tests {
     #[test]
     fn local_destination_path_request_preserves_response_context() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (requestor, _requestor_rx) = make_test_interface("requestor");
         actor.interfaces.insert(1, requestor);
 
@@ -12071,6 +12120,7 @@ mod tests {
     #[test]
     fn discovery_path_request_is_answered_by_later_matching_announce() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
 
@@ -12391,6 +12441,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
         actor.storage_dir = Some(dir.clone());
@@ -12488,6 +12539,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
 
             let (mut actor, _tx) = TransportActor::new();
+            without_stamp_enforcement(&mut actor);
             actor.is_transport_enabled = true;
             actor.transport_identity_hash = Some([0x44; 16]);
             actor.storage_dir = Some(dir.clone());
@@ -12547,6 +12599,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
 
             let (mut actor, _tx) = TransportActor::new();
+            without_stamp_enforcement(&mut actor);
             actor.is_transport_enabled = true;
             actor.transport_identity_hash = Some([0x44; 16]);
             actor.storage_dir = Some(dir.clone());
@@ -12599,6 +12652,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
         actor.storage_dir = Some(dir.clone());
@@ -12655,6 +12709,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
         actor.transport_identity_hash = Some([0x44; 16]);
         actor.storage_dir = Some(dir.clone());
@@ -12803,6 +12858,7 @@ mod tests {
     #[test]
     fn local_client_announce_rebroadcasts_without_transport_mode() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.transport_identity_hash = Some([0x44; 16]);
 
         let (mut local_client, mut local_rx) = make_test_interface("SharedInstanceServer/client_2");
@@ -12839,6 +12895,7 @@ mod tests {
     #[test]
     fn external_announce_replays_to_local_client_with_transport_identity() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.transport_identity_hash = Some([0x55; 16]);
 
         let (external, _external_rx) = make_test_interface("external");
@@ -12872,6 +12929,7 @@ mod tests {
     #[test]
     fn local_client_path_request_forwards_without_transport_mode() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.stamp_policy.stamp_prs = false;
         let (mut local_client, _local_rx) = make_test_interface("SharedInstanceServer/client_4");
         local_client.role = InterfaceRole::LocalClient;
@@ -12899,6 +12957,7 @@ mod tests {
     #[test]
     fn external_path_request_for_local_client_round_trips_path_response() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.transport_identity_hash = Some([0x66; 16]);
 
         let (mut local_client, mut local_rx) = make_test_interface("SharedInstanceServer/client_5");
@@ -13115,6 +13174,7 @@ mod tests {
     #[test]
     fn dispatch_with_no_filter_receives_all() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (mut entry, _rx) = make_test_interface("test_iface");
         entry.ingress = crate::ingress::IngressController::disabled();
         actor.interfaces.insert(1, entry);
@@ -13152,6 +13212,7 @@ mod tests {
     #[test]
     fn own_announce_is_validated_and_remembered_without_a_path() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (mut entry, _rx) = make_test_interface("test_iface");
         entry.ingress = crate::ingress::IngressController::disabled();
         actor.interfaces.insert(1, entry);
@@ -13180,6 +13241,7 @@ mod tests {
     #[test]
     fn bounded_announce_subscription_counts_drops_and_reaps_closed_receiver() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (mut entry, _rx) = make_test_interface("test_iface");
         entry.ingress = crate::ingress::IngressController::disabled();
         actor.interfaces.insert(1, entry);
@@ -13227,6 +13289,7 @@ mod tests {
     #[test]
     fn dispatch_with_filter_only_matching_aspect() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13275,6 +13338,7 @@ mod tests {
     #[test]
     fn multiple_handlers_independent_filters() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13325,6 +13389,7 @@ mod tests {
     #[test]
     fn path_response_handler_requires_opt_in() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13382,6 +13447,7 @@ mod tests {
     #[test]
     fn handler_event_carries_the_stamped_emission_time() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13420,6 +13486,7 @@ mod tests {
     #[test]
     fn cached_announce_reports_the_emission_of_the_packet_that_refreshed_it() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
         let identity = rns_identity::identity::Identity::new();
@@ -13451,6 +13518,7 @@ mod tests {
     #[test]
     fn path_response_bypasses_announce_rate_limit() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut entry, _rx) = make_test_interface("limited_iface");
@@ -13518,6 +13586,7 @@ mod tests {
     #[test]
     fn rate_limited_live_announce_still_learns_but_does_not_rebroadcast() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         actor.is_transport_enabled = true;
 
         let (mut entry, _rx) = make_test_interface("limited_iface");
@@ -13565,6 +13634,7 @@ mod tests {
     #[test]
     fn recent_announces_carry_name_hash() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13607,6 +13677,7 @@ mod tests {
     #[test]
     fn recall_destination_is_keyed_and_does_not_touch_lifetime() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13654,6 +13725,7 @@ mod tests {
     #[test]
     fn drop_recent_announces_clears_cached_snapshots() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let (entry, _rx) = make_test_interface("test_iface");
         actor.interfaces.insert(1, entry);
 
@@ -13822,6 +13894,7 @@ mod tests {
     #[test]
     fn blackhole_identity_scrubs_path_table() {
         let (mut actor, _tx) = TransportActor::new();
+        without_stamp_enforcement(&mut actor);
         let identity = rns_identity::identity::Identity::new();
         let other = rns_identity::identity::Identity::new();
         let (raw_a, dest_a) = make_announce_for(&identity, "lxmf.delivery", 2);

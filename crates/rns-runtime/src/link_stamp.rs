@@ -55,7 +55,7 @@ pub async fn recall_link_cost(
         .flatten()
 }
 
-// Python grinds on an unbounded thread per link; bound concurrent grinds to the CPUs.
+// Python grinds on an unbounded thread per link; grind threads, across concurrent grinds, stay within the CPUs.
 fn grind_permits() -> Arc<Semaphore> {
     static PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     PERMITS
@@ -132,7 +132,8 @@ pub async fn link_request_keys(
     let Some(cost) = policy.request_cost(recalled) else {
         return Ok(EphemeralKeys::generate());
     };
-    let _permit = grind_permits().acquire_owned().await.ok();
+    let threads = u32::try_from(policy.control(cost).threads.get()).unwrap_or(u32::MAX);
+    let _permit = grind_permits().acquire_many_owned(threads).await.ok();
     let ctl = policy.control(cost);
     let _cancel = CancelOnDrop(ctl.cancel.clone());
     let started = std::time::Instant::now();

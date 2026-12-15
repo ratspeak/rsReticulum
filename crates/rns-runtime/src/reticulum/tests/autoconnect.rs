@@ -40,7 +40,7 @@ fn discovered(name: &str, host: &str, port: u16) -> DiscoveredInterface {
             name: name.into(),
             transport_id: rns_crypto::sha::truncated_hash(name.as_bytes()),
             impl_name: Some("RNS".into()),
-            impl_version: Some("1.6.0".into()),
+            impl_version: Some("1.6.2".into()),
             interface_type: "BackboneInterface".into(),
             transport_enabled: true,
             reachable_on: Some(host.into()),
@@ -179,13 +179,13 @@ fn decisions() -> serde_json::Value {
         "../../../tests/fixtures/discovery_autoconnect/decisions.json"
     ))
     .unwrap();
-    assert_eq!(fixture["rns_version"], "1.6.0");
+    assert_eq!(fixture["rns_version"], "1.6.2");
     fixture
 }
 
 /// rsRNS releases in the fixture that Rust auto-connects without the opt-in
 /// and upstream refuses: a deliberate difference, as upstream trusts only RNS.
-const RSRNS_TRUSTED_ONLY_HERE: &[&str] = &["1.5.0", "1.6.0"];
+const RSRNS_TRUSTED_ONLY_HERE: &[&str] = &["1.6.0", "1.6.1"];
 
 /// Upstream's discovery admission and announce decisions, recorded by
 /// `tests/fixtures/discovery_autoconnect/gen_decisions.py`.
@@ -214,7 +214,7 @@ fn autoconnect_and_announce_decisions_match_upstream() {
             && RSRNS_TRUSTED_ONLY_HERE.contains(&version)
         {
             assert!(!upstream, "upstream refuses rsRNS: {case}");
-            assert!(rust, "rsRNS 1.5.0 or later is trusted here: {case}");
+            assert!(rust, "rsRNS 1.6.0 or later is trusted here: {case}");
             differences.push(version);
         } else {
             assert_eq!(rust, upstream, "{case}");
@@ -415,22 +415,42 @@ async fn bootstrap_interfaces_yield_to_an_online_autoconnected_interface() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Python makes a non-transport instance with a discoverable interface keep
-/// a static transport identity (Reticulum.py).
+/// Python 1.6.2 refuses `discoverable` on a non-transport instance with an
+/// ephemeral transport identity instead of making the identity static, and
+/// reads no `discovery_*` keys for it (Reticulum.py).
 #[test]
-fn a_discoverable_interface_makes_the_transport_identity_static() {
-    let parse =
-        |text: &str| ReticulumConfig::try_from_config(&Config::parse(text).unwrap()).unwrap();
-    let iface = "[interfaces]\n  [[Hub]]\n    type = BackboneInterface\n    listen_on = 127.0.0.1\n    port = 4242\n";
-    let leaf = parse(&format!(
-        "[reticulum]\n  enable_transport = No\n{iface}    discoverable = Yes\n"
+fn a_discoverable_interface_on_an_ephemeral_identity_is_not_discoverable() {
+    let parse = |text: &str| {
+        let config = Config::parse(text).unwrap();
+        let rc = ReticulumConfig::try_from_config(&config).unwrap();
+        (config, rc)
+    };
+    let iface = "[interfaces]\n  [[Hub]]\n    type = BackboneInterface\n    enabled = Yes\n    listen_on = 127.0.0.1\n    port = 4242\n    discoverable = Yes\n    reachable_on = 127.0.0.1\n    discovery_stamp_value = not-a-number\n";
+    let discovery = |config: &Config, rc: &ReticulumConfig| {
+        let interfaces = synthesize_interfaces(config, None).unwrap();
+        let post_init = get_post_init_for_config(config, &interfaces[0]).unwrap();
+        discovery_config_for_interface(
+            config,
+            &interfaces[0],
+            &post_init,
+            rc.enable_transport,
+            discovery_permitted(rc),
+            &rc.stamps,
+        )
+    };
+
+    let (config, leaf) = parse(&format!("[reticulum]\n  enable_transport = No\n{iface}"));
+    assert!(!leaf.static_transport_identity);
+    assert!(uses_ephemeral_transport_identity(&leaf));
+    assert!(matches!(discovery(&config, &leaf), Ok(None)));
+
+    let (config, pinned) = parse(&format!(
+        "[reticulum]\n  enable_transport = No\n  static_transport_identity = Yes\n{iface}"
     ));
-    assert!(leaf.static_transport_identity);
-    assert!(!uses_ephemeral_transport_identity(&leaf));
-    let quiet = parse(&format!(
-        "[reticulum]\n  enable_transport = No\n{iface}    discoverable = No\n"
-    ));
-    assert!(!quiet.static_transport_identity);
+    assert!(
+        discovery(&config, &pinned).is_err(),
+        "a permitted interface reads its discovery keys"
+    );
 }
 
 /// Python runs an executable `reachable_on` and announces its output only

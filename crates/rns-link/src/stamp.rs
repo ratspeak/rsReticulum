@@ -33,7 +33,7 @@ impl Default for LinkStampPolicy {
     fn default() -> Self {
         Self {
             stamp_lrs: true,
-            always_stamp_lrs: false,
+            always_stamp_lrs: true,
             lr_cost: 12.5,
             timeout: Duration::from_secs(15),
         }
@@ -96,8 +96,8 @@ impl LinkRequestStamper {
         }
     }
 
-    /// Upstream default policy with no announced costs: requests are stamped
-    /// only when `always_stamp_lrs` is set.
+    /// No announced costs: requests are stamped at `lr_cost` while
+    /// `always_stamp_lrs` is set (the default since 1.6.2), else unstamped.
     pub fn without_recall(policy: LinkStampPolicy) -> Self {
         Self::new(policy, Arc::new(|_| None))
     }

@@ -137,6 +137,7 @@ fn inbound(actor: &mut TransportActor, raw: Bytes, interface_id: InterfaceId) {
 #[test]
 fn local_client_announce_marks_its_path_responsive() {
     let (mut actor, _tx) = TransportActor::new();
+    without_stamp_enforcement(&mut actor);
     let (external, _external_rx) = make_test_interface("external");
     let (mut client, _client_rx) = make_test_interface("local-client");
     client.role = InterfaceRole::LocalClient;

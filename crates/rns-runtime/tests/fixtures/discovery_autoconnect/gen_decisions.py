@@ -16,7 +16,7 @@ sys.stdout = sys.stderr
 import RNS
 import RNS.Discovery as D
 import RNS.vendor.configobj as configobj
-assert RNS.__version__ == "1.6.0", RNS.__version__
+assert RNS.__version__ == "1.6.2", RNS.__version__
 commit = subprocess.run(["git", "-C", UPSTREAM, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 R = RNS.Reticulum
 disc = object.__new__(D.InterfaceDiscovery)
@@ -24,11 +24,11 @@ disc = object.__new__(D.InterfaceDiscovery)
 # Transport gate and implementation floor (Discovery.py:780-790).
 qualified = []
 for impl, version, transport, unverified in [
-    ("RNS", "1.6.0", True, False), ("RNS", "1.6.0", False, False), ("RNS", "1.5.10", True, False),
-    ("RNS", "1.5.7", True, False), ("RNS", "1.5.6", True, False),
+    ("RNS", "1.6.2", True, False), ("RNS", "1.6.2", False, False), ("RNS", "1.6.1", True, False),
+    ("RNS", "1.6.0", True, False), ("RNS", "1.5.10", True, False), ("RNS", "1.5.7", True, False),
     ("rsRNS", "1.4.0", True, False), ("rsRNS", "1.4.0", True, True), ("rsRNS", "1.4.0", False, True),
     ("RNS", "1.5.5", False, True),
-    ("rsRNS", "1.4.9", True, False), ("rsRNS", "1.5.0", True, False), ("rsRNS", "1.6.0", True, False),
+    ("rsRNS", "1.5.5", True, False), ("rsRNS", "1.6.0", True, False), ("rsRNS", "1.6.1", True, False),
     ("MeshChatX", "9.9.9", True, False), ("MeshChatX", "9.9.9", True, True),
 ]:
     R.should_autoconnect_unverified_implementations = staticmethod(lambda u=unverified: u)
@@ -57,7 +57,7 @@ for dst_cost, pr_cost, dst_value, pr_value in [
     RNS.Transport.DESTINATION_VALUE = dst_value
     RNS.Transport.PR_VALUE = pr_value
     info = {"type": "BackboneInterface", "name": "Hub", "transport": True, "impl_name": "RNS",
-            "version": "1.6.0", "dst_cost": dst_cost, "pr_cost": pr_cost}
+            "version": "1.6.2", "dst_cost": dst_cost, "pr_cost": pr_cost}
     reached.clear()
     disc.autoconnect(info)
     costs.append({"dst_cost": dst_cost, "pr_cost": pr_cost, "dst_value": dst_value,
@@ -100,6 +100,7 @@ for idx, output in enumerate(["51.5,-0.1,30", "1,2", "91,0,0", "0,181,0", "0,-18
 
 # autoconnect_interface_mode aliases (Reticulum.py:715-728).
 modes = {}
+R.configdir = tempfile.mkdtemp()  # __apply_config reads blocked_ips there since 1.6.1
 for alias in ["full", "access_point", "accesspoint", "ap", "pointtopoint", "ptp", "roaming",
               "boundary", "gateway", "gw", "internal", "Gateway", "point_to_point", "bogus"]:
     R._Reticulum__autoconnect_interface_mode = None

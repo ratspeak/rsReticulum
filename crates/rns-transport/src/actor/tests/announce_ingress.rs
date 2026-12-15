@@ -142,6 +142,7 @@ fn counts(actor: &mut TransportActor, id: InterfaceId) -> (u64, u64, u64) {
 fn an_older_copy_of_a_known_path_is_dropped_before_validation() {
     let clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     let identity = rns_identity::identity::Identity::new();
     let current = plain(&identity, 200);
     inbound(&mut node.actor, &current.raw, 1);
@@ -182,6 +183,7 @@ fn an_older_copy_of_a_known_path_is_dropped_before_validation() {
 fn a_same_emission_copy_needs_more_gravity_or_an_unresponsive_path() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     node.actor.interfaces.get_mut(&2).unwrap().gravity = 1;
     let identity = rns_identity::identity::Identity::new();
     let announce = plain(&identity, 300);
@@ -218,6 +220,7 @@ fn a_same_emission_copy_needs_more_gravity_or_an_unresponsive_path() {
 fn path_responses_awaited_and_queued_destinations_skip_the_prefilter() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(true);
+    without_stamp_enforcement(&mut node.actor);
     let identity = rns_identity::identity::Identity::new();
     let current = plain(&identity, 400);
     let destination = current.destination;
@@ -258,6 +261,7 @@ fn path_responses_awaited_and_queued_destinations_skip_the_prefilter() {
 fn a_path_on_a_detached_interface_takes_any_announce() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     let identity = rns_identity::identity::Identity::new();
     let current = plain(&identity, 500);
     inbound(&mut node.actor, &current.raw, 1);
@@ -281,6 +285,7 @@ fn a_path_on_a_detached_interface_takes_any_announce() {
 fn announce_size_gates_come_before_the_type_filters() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     let violations = |node: &Node| node.actor.interfaces[&1].protocol_violations;
 
     let fits = signed(
@@ -365,6 +370,7 @@ fn bursting(actor: &mut TransportActor, overrides: IngressOverrides) {
 fn a_held_announce_counts_its_bytes_only_when_released() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     bursting(&mut node.actor, IngressOverrides::default());
     let (arxc, arxb, _) = counts(&mut node.actor, 1);
     let rx_packets = totals(&mut node.actor).announce_rx_packets;
@@ -395,6 +401,7 @@ fn a_held_announce_counts_its_bytes_only_when_released() {
 fn refused_and_replaced_holds_count_as_filtered() {
     let _clock = crate::test_clock::Clock::at(NOW);
     let mut node = node(false);
+    without_stamp_enforcement(&mut node.actor);
     bursting(
         &mut node.actor,
         IngressOverrides {

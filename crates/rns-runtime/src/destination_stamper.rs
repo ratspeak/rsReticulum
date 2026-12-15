@@ -507,14 +507,19 @@ pub(crate) mod test_settings {
 
     static LOCK: RwLock<()> = RwLock::const_new(());
 
-    fn unstamped_policy() -> StampPolicy {
+    /// Upstream 1.6.1's switches with destination stamping off: 1.6.2 also
+    /// enforces stamps and always stamps link requests, which such tests opt out of.
+    pub(crate) fn unstamped_policy() -> StampPolicy {
         StampPolicy {
             stamp_destinations: false,
+            stamps_enforced: false,
+            lr_stamps_enforced: false,
+            always_stamp_lrs: false,
             ..StampPolicy::default()
         }
     }
 
-    /// Destination stamping off while held.
+    /// Destination stamping and enforcement off while held.
     pub(crate) async fn unstamped() -> RwLockWriteGuard<'static, ()> {
         let guard = LOCK.write().await;
         super::configure(unstamped_policy(), None);
