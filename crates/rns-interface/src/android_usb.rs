@@ -25,6 +25,7 @@ use crate::android_usb_lifecycle::{
 use crate::android_usb_setup::{
     UsbEndpointDescriptor, UsbInterfaceDescriptor, UsbSerialKind, UsbSerialLine,
     configure_serial_port, select_serial_port, strip_ftdi_status, usb_read_timeout_ms,
+    usb_write_chunk, usb_write_chunk_size,
 };
 #[cfg(test)]
 use crate::kiss;
@@ -53,16 +54,7 @@ const USB_RECONNECT_DELAY: Duration = Duration::from_secs(rnode::RECONNECT_WAIT)
 /// Vendor-ID allowlist used to filter and label enumerated USB devices.
 /// This is an enumeration inventory, not a driver compatibility promise.
 /// Connection requires CDC-ACM or supported CP210x setup and RNode protocol.
-pub const KNOWN_VIDS: &[(u16, &str)] = &[
-    (0x0403, "FTDI"),
-    (0x10C4, "Silicon Labs CP210x"),
-    (0x1A86, "WCH CH340/CH341"),
-    (0x0525, "CDC-ACM (Netchip)"),
-    (0x2E8A, "Raspberry Pi Pico / RP2040"),
-    (0x303A, "Espressif ESP32-S3"),
-    (0x239A, "Adafruit"),
-    (0x1915, "Nordic Semiconductor NRF52840"),
-];
+pub const KNOWN_VIDS: &[(u16, &str)] = crate::android_usb_setup::KNOWN_USB_VIDS;
 
 #[derive(Clone, Debug)]
 enum AndroidUsbShutdownStatus {
@@ -671,6 +663,8 @@ struct JniUsbConnectionOwner {
 struct JniUsbWriter {
     connection: Option<GlobalRef>,
     endpoint: Option<GlobalRef>,
+    /// Per-transfer cap for devices that need it; callers loop on short writes.
+    write_chunk: Option<usize>,
 }
 
 struct JniUsbReader {
@@ -897,6 +891,7 @@ impl UsbWriterBackend for JniUsbWriter {
         let endpoint = self.endpoint.as_ref().ok_or_else(|| {
             UsbTransferError::Backend("USB writer endpoint already released".into())
         })?;
+        let bytes = usb_write_chunk(bytes, self.write_chunk);
         let length = i32::try_from(bytes.len()).map_err(|_| {
             UsbTransferError::Backend(format!(
                 "USB write length {} exceeds Android's signed limit",
@@ -1254,7 +1249,8 @@ fn open_usb_serial_attached(
             attached: attached.clone(),
         };
 
-        let setup = (|| -> Result<(GlobalRef, GlobalRef, i32, i32, Option<usize>), String> {
+        type UsbSetup = (GlobalRef, GlobalRef, i32, i32, Option<usize>, Option<usize>);
+        let setup = (|| -> Result<UsbSetup, String> {
             let vendor_id = usb_int_property(env, device, "getVendorId")?;
             let product_id = usb_int_property(env, device, "getProductId")?;
             let iface_count = usb_int_property(env, device, "getInterfaceCount")?;
@@ -1390,14 +1386,21 @@ fn open_usb_serial_attached(
                 usb_bulk_read_size(max_packet_size),
                 usb_read_timeout_ms(vendor_id, product_id),
                 (port.kind == UsbSerialKind::Ftdi).then_some(max_packet_size.max(3) as usize),
+                usb_write_chunk_size(vendor_id),
             ))
         })();
 
-        let (input_endpoint, output_endpoint, read_size, read_timeout_ms, ftdi_packet_size) =
-            match setup {
-                Ok(endpoints) => endpoints,
-                Err(error) => return Err(cleanup_failed_android_usb_open(owner, error)),
-            };
+        let (
+            input_endpoint,
+            output_endpoint,
+            read_size,
+            read_timeout_ms,
+            ftdi_packet_size,
+            write_chunk,
+        ) = match setup {
+            Ok(endpoints) => endpoints,
+            Err(error) => return Err(cleanup_failed_android_usb_open(owner, error)),
+        };
         let connection = match owner.connection.as_ref() {
             Some(connection) => connection.clone(),
             None => {
@@ -1416,6 +1419,7 @@ fn open_usb_serial_attached(
             JniUsbWriter {
                 connection: Some(connection.clone()),
                 endpoint: Some(output_endpoint),
+                write_chunk,
             },
             JniUsbReader {
                 connection: Some(connection),

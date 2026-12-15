@@ -108,6 +108,9 @@ mod supervisor {
         pub settle: Duration,
         pub online: Arc<AtomicBool>,
         pub failures: watch::Sender<u64>,
+        /// Whether a write error counts as a failure, as in RNS's Android
+        /// `KISSInterface`; desktop interfaces only reconnect.
+        pub write_failures_count: bool,
     }
 
     /// Drop outbound packets for `duration`, as Python's `process_outgoing`
@@ -173,6 +176,9 @@ mod supervisor {
                                 %error,
                                 "serial write failed, the interface is offline and will be reconnected periodically"
                             );
+                            if self.write_failures_count {
+                                self.failures.send_modify(|total| *total += 1);
+                            }
                         }
                     }
                 }
@@ -180,6 +186,78 @@ mod supervisor {
                     return;
                 }
             }
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    mod tests {
+        use super::*;
+        use crate::background_announce::BackgroundAnnounceReceiver as Background;
+
+        /// One generation that ends with `end`, then closes the outbound
+        /// channel so the supervisor returns instead of reconnecting.
+        struct OneGeneration {
+            rx: mpsc::Receiver<Bytes>,
+            tx: Option<mpsc::Sender<Bytes>>,
+            background: Background,
+            end: Option<GenerationEnd>,
+        }
+
+        impl SerialGeneration for OneGeneration {
+            fn outbound(&mut self) -> &mut mpsc::Receiver<Bytes> {
+                &mut self.rx
+            }
+            fn background(&self) -> &Background {
+                &self.background
+            }
+            async fn run(&mut self, _port: Port) -> GenerationEnd {
+                self.tx = None;
+                self.end.take().unwrap_or(GenerationEnd::Closed)
+            }
+        }
+
+        async fn failures_after(end: GenerationEnd, write_failures_count: bool) -> u64 {
+            let (tx, rx) = mpsc::channel(4);
+            let background = crate::background_announce::register(&tx).unwrap();
+            let (failures_tx, failures) = SerialFailures::channel();
+            let online = Arc::new(AtomicBool::new(false));
+            let supervisor = Supervisor {
+                identity: "SerialFailureTest".into(),
+                opener: Arc::new(|| Err(std::io::Error::other("no reopen in this test"))),
+                settle: Duration::ZERO,
+                online: online.clone(),
+                failures: failures_tx,
+                write_failures_count,
+            };
+            let generation = OneGeneration {
+                rx,
+                tx: Some(tx),
+                background,
+                end: Some(end),
+            };
+            let (_master, port) = serialport::TTYPort::pair().unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                supervisor.run(generation, Some(Box::new(port))),
+            )
+            .await
+            .expect("the supervisor ends once its outbound channel closes");
+            assert!(!online.load(Ordering::SeqCst));
+            failures.total()
+        }
+
+        fn write_error() -> GenerationEnd {
+            GenerationEnd::WriteFailed(std::io::Error::other("USB bulk write returned -1"))
+        }
+
+        #[tokio::test]
+        async fn write_failures_count_only_when_enabled() {
+            assert_eq!(failures_after(write_error(), true).await, 1);
+            assert_eq!(failures_after(write_error(), false).await, 0);
+            let read_error = || GenerationEnd::ReadFailed(std::io::Error::other("read"));
+            assert_eq!(failures_after(read_error(), false).await, 1);
+            assert_eq!(failures_after(read_error(), true).await, 1);
+            assert_eq!(failures_after(GenerationEnd::Closed, true).await, 0);
         }
     }
 }

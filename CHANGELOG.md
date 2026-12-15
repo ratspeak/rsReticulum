@@ -8,6 +8,7 @@
 - A discoverable interface is published from a transport instance or one with a static transport identity, and a warning names any other.
 - Announces from one destination are spaced at least a second apart: one asked for in the same second waits 2.5 s.
 - Outgoing Resources are registered before their advertisement leaves, and concurrent link-request stamps share the CPUs between them.
+- UV-K1 radios work as KISS interfaces over USB on Android, as in Reticulum 1.6.2: they are listed, use the CDC driver with 64-byte writes and short reads, and a USB write error on Android KISS now counts as an interface error for `panic_on_interface_error`.
 
 ## 1.5.5 - 2026-12-14
 

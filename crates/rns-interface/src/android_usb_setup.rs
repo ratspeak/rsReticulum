@@ -336,11 +336,28 @@ const FTDI_VID_PID_GROUP: &[(i32, i32)] = &[
     (0x05d1, 0x9008),
 ];
 
-/// usbserial4a `serial4a.get_serial_port` driver choice, with RNS's override
-/// of the Qinheng `1a86:55d4` (CH9102) to the CDC driver
+/// UV-K1 handheld radios, which RNS drives over CDC-ACM with 64-byte transfers.
+pub(crate) const UV_K1_VENDOR_ID: i32 = 0x36b7;
+
+/// Vendor IDs listed by Android USB enumeration, with their labels. This is an
+/// inventory, not a driver compatibility promise.
+pub(crate) const KNOWN_USB_VIDS: &[(u16, &str)] = &[
+    (0x0403, "FTDI"),
+    (0x10C4, "Silicon Labs CP210x"),
+    (0x1A86, "WCH CH340/CH341"),
+    (0x0525, "CDC-ACM (Netchip)"),
+    (0x2E8A, "Raspberry Pi Pico / RP2040"),
+    (0x303A, "Espressif ESP32-S3"),
+    (0x239A, "Adafruit"),
+    (0x1915, "Nordic Semiconductor NRF52840"),
+    (UV_K1_VENDOR_ID as u16, "UV-K1 radio"),
+];
+
+/// usbserial4a `serial4a.get_serial_port` driver choice, with RNS's overrides
+/// of the Qinheng `1a86:55d4` (CH9102) and UV-K1 radios to the CDC driver
 /// (`RNS/Interfaces/Android/KISSInterface.py` `open_port`).
 fn usbserial4a_kind(vendor_id: i32, product_id: i32) -> Option<UsbSerialKind> {
-    if vendor_id == 0x1a86 && product_id == 0x55d4 {
+    if (vendor_id == 0x1a86 && product_id == 0x55d4) || vendor_id == UV_K1_VENDOR_ID {
         None
     } else if vendor_id == 0x0403 || FTDI_VID_PID_GROUP.contains(&(vendor_id, product_id)) {
         Some(UsbSerialKind::Ftdi)
@@ -353,10 +370,31 @@ fn usbserial4a_kind(vendor_id: i32, product_id: i32) -> Option<UsbSerialKind> {
 
 /// Python Android `open_port` per-chip `USB_READ_TIMEOUT_MILLIS`.
 pub(crate) const fn usb_read_timeout_ms(vendor_id: i32, product_id: i32) -> i32 {
-    if vendor_id == 0x10c4 || (vendor_id == 0x1a86 && product_id == 0x55d4) {
+    if vendor_id == 0x10c4
+        || (vendor_id == 0x1a86 && product_id == 0x55d4)
+        || vendor_id == UV_K1_VENDOR_ID
+    {
         12
     } else {
         100
+    }
+}
+
+/// Python Android `open_port` `DEFAULT_WRITE_BUFFER_SIZE` where it caps each
+/// bulk OUT transfer below usbserial4a's 16 KiB default.
+pub(crate) const fn usb_write_chunk_size(vendor_id: i32) -> Option<usize> {
+    if vendor_id == UV_K1_VENDOR_ID {
+        Some(64)
+    } else {
+        None
+    }
+}
+
+/// The part of `bytes` one bulk OUT transfer may carry; callers loop on the rest.
+pub(crate) fn usb_write_chunk(bytes: &[u8], chunk_size: Option<usize>) -> &[u8] {
+    match chunk_size {
+        Some(size) => &bytes[..bytes.len().min(size.max(1))],
+        None => bytes,
     }
 }
 
@@ -949,6 +987,71 @@ mod tests {
         let mut alternate = data.clone();
         alternate.alternate_setting = 1;
         assert!(select_serial_port(0x303a, 0x1001, &[control, alternate]).is_err());
+    }
+
+    /// RNS 1.6.2 Android `KISSInterface.open_port`: UV-K1 (VID 0x36B7) is
+    /// enumerated, forced onto CDC-ACM, and reads with a 12 ms USB timeout.
+    #[test]
+    fn uv_k1_is_listed_and_uses_cdc_with_short_read_timeout() {
+        assert!(
+            KNOWN_USB_VIDS
+                .iter()
+                .any(|&(vid, label)| vid == 0x36b7 && !label.is_empty())
+        );
+        let mut vids: Vec<u16> = KNOWN_USB_VIDS.iter().map(|&(vid, _)| vid).collect();
+        vids.sort_unstable();
+        vids.dedup();
+        assert_eq!(vids.len(), KNOWN_USB_VIDS.len());
+
+        for pid in [0x0000, 0x55d4, 0xea60, 0xffff] {
+            assert_eq!(usbserial4a_kind(0x36b7, pid), None);
+            assert_eq!(usb_read_timeout_ms(0x36b7, pid), 12);
+        }
+        let port = select_serial_port(
+            0x36b7,
+            0x0001,
+            &[
+                interface(0, 0x02, 0x02, &[(0x80, 3)]),
+                interface(1, 0x0a, 0, &[(0x80, 2), (0, 2)]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(port.kind, UsbSerialKind::CdcAcm);
+        assert_eq!((port.data_interface, port.control_interface), (1, 0));
+        // A vendor-specific interface is never driven as CP210x for this VID.
+        assert!(
+            select_serial_port(
+                0x36b7,
+                0xea60,
+                &[interface(0, 0xff, 0, &[(0x80, 2), (0, 2)])]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn write_chunking_applies_to_uv_k1_only() {
+        assert_eq!(usb_write_chunk_size(0x36b7), Some(64));
+        for vid in [0x0403, 0x10c4, 0x1a86, 0x303a, 0x239a, 0x1915] {
+            assert_eq!(usb_write_chunk_size(vid), None);
+        }
+
+        let frame: Vec<u8> = (0..150u8).collect();
+        assert_eq!(usb_write_chunk(&frame, None), &frame[..]);
+        let mut transfers = Vec::new();
+        let mut offset = 0;
+        while offset < frame.len() {
+            let chunk = usb_write_chunk(&frame[offset..], usb_write_chunk_size(0x36b7));
+            transfers.push(chunk.to_vec());
+            offset += chunk.len();
+        }
+        assert_eq!(
+            transfers.iter().map(Vec::len).collect::<Vec<_>>(),
+            [64, 64, 22]
+        );
+        assert_eq!(transfers.concat(), frame);
+        assert_eq!(usb_write_chunk(&frame[..64], Some(64)).len(), 64);
+        assert!(usb_write_chunk(&[], Some(64)).is_empty());
     }
 
     #[test]

@@ -173,6 +173,7 @@ pub async fn spawn_serial_interface_observed(
         settle: CONFIGURE_SETTLE,
         online: online.clone(),
         failures: failures_tx,
+        write_failures_count: false,
     };
     let generation = SerialGeneration {
         id,

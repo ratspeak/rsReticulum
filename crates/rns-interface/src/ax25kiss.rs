@@ -288,6 +288,7 @@ pub async fn spawn_ax25kiss_interface_observed(
         settle: CONFIGURE_SETTLE,
         online: online.clone(),
         failures: failures_tx,
+        write_failures_count: false,
     };
     let generation = Ax25Generation {
         id,

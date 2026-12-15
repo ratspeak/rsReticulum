@@ -158,6 +158,8 @@ async fn spawn_kiss_with_port(
         settle: CONFIGURE_SETTLE,
         online: online.clone(),
         failures: failures_tx,
+        // RNS 1.6.2 panics on Android KISS write errors only.
+        write_failures_count: cfg!(target_os = "android"),
     };
     let beacon = config
         .id_interval
