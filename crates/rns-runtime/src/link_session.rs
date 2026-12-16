@@ -5270,6 +5270,7 @@ mod tests {
 
     #[test]
     fn split_resource_progress_counts_a_proved_segment_once() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xAC; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -6289,6 +6290,7 @@ mod tests {
 
     #[tokio::test]
     async fn file_responses_and_request_limits_between_runtime_peers() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use crate::destination_runtime::{DestinationRuntimeOptions, RegisteredDestination};
         use crate::link_manager::RequestOutcome;
         use rns_identity::destination::AllowPolicy;

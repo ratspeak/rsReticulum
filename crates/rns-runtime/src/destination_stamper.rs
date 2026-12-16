@@ -552,7 +552,30 @@ pub(crate) mod test_settings {
     use rns_transport::stamps::StampPolicy;
     use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+    /// Tests that stamp hold this shared; tests that change the process
+    /// settings hold it exclusively. The worker and settings are process-wide.
     static LOCK: RwLock<()> = RwLock::const_new(());
+
+    /// Exclusive settings; on release the process defaults return, so a
+    /// shared holder never stamps at another test's policy.
+    pub(crate) struct Exclusive {
+        _guard: RwLockWriteGuard<'static, ()>,
+    }
+
+    impl Drop for Exclusive {
+        fn drop(&mut self) {
+            *super::SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// The process defaults, with no test changing them while held.
+    pub(crate) async fn shared() -> RwLockReadGuard<'static, ()> {
+        LOCK.read().await
+    }
+
+    pub(crate) fn blocking_shared() -> RwLockReadGuard<'static, ()> {
+        LOCK.blocking_read()
+    }
 
     /// Upstream 1.6.1's switches with destination stamping off: 1.6.2 also
     /// enforces stamps and always stamps link requests, which such tests opt out of.
@@ -567,18 +590,18 @@ pub(crate) mod test_settings {
     }
 
     /// Destination stamping and enforcement off while held.
-    pub(crate) async fn unstamped() -> RwLockWriteGuard<'static, ()> {
+    pub(crate) async fn unstamped() -> Exclusive {
         exclusive(unstamped_policy()).await
     }
 
     /// This policy, without a storage root, while held.
-    pub(crate) async fn exclusive(policy: StampPolicy) -> RwLockWriteGuard<'static, ()> {
+    pub(crate) async fn exclusive(policy: StampPolicy) -> Exclusive {
         let guard = LOCK.write().await;
         super::configure(policy, None);
-        guard
+        Exclusive { _guard: guard }
     }
 
-    pub(crate) fn blocking_unstamped() -> RwLockWriteGuard<'static, ()> {
+    pub(crate) fn blocking_unstamped() -> Exclusive {
         blocking_exclusive(unstamped_policy(), None)
     }
 
@@ -586,10 +609,10 @@ pub(crate) mod test_settings {
     pub(crate) fn blocking_exclusive(
         policy: StampPolicy,
         storage_dir: Option<PathBuf>,
-    ) -> RwLockWriteGuard<'static, ()> {
+    ) -> Exclusive {
         let guard = LOCK.blocking_write();
         super::configure(policy, storage_dir);
-        guard
+        Exclusive { _guard: guard }
     }
 
     /// Held across a start; dropping it leaves destination stamping off.

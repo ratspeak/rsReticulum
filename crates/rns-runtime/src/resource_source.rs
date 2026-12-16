@@ -456,6 +456,7 @@ mod tests {
 
     #[test]
     fn small_source_prepares_one_segment() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let mut prepared = PreparedResourceSource::prepare(
             Cursor::new(b"small resource".to_vec()),
             ResourceOptions::default(),
@@ -490,6 +491,7 @@ mod tests {
 
     #[test]
     fn split_source_is_read_one_segment_at_a_time() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let data = vec![0x5A; MAX_EFFICIENT_SIZE + 17];
         let mut prepared =
             PreparedResourceSource::prepare(Cursor::new(data.clone()), ResourceOptions::default())

@@ -9268,6 +9268,7 @@ mod tests {
 
     #[test]
     fn validated_destination_delivery_proof_reaches_application_channel() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (transport_tx, _transport_rx) = mpsc::channel(1);
         let (_event_tx, event_rx) = mpsc::channel(1);
         let mut manager = LinkManager::new(transport_tx, event_rx, [0xA0; 16], None);
@@ -9287,6 +9288,7 @@ mod tests {
 
     #[test]
     fn channel_message_registration_is_bounded_to_user_types_and_idempotent() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (transport_tx, _transport_rx) = mpsc::channel(1);
         let (_event_tx, event_rx) = mpsc::channel(1);
         let mut manager = LinkManager::new(transport_tx, event_rx, [0xA1; 16], None);
@@ -9385,6 +9387,7 @@ mod tests {
 
     #[test]
     fn test_link_manager_creation() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, _rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let lm = LinkManager::new(tx, event_rx, [0xAA; 16], None);
@@ -9394,6 +9397,7 @@ mod tests {
 
     #[test]
     fn responder_suppresses_redundant_keepalive_after_recent_outbound() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xA1; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -9465,6 +9469,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_register_destination_channel() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (actor, tx) = rns_transport::actor::TransportActor::new();
         tokio::spawn(actor.run());
 
@@ -9478,6 +9483,7 @@ mod tests {
 
     #[test]
     fn test_link_manager_handles_link_closed() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, mut rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let mut lm = LinkManager::new(tx, event_rx, [0xCC; 16], None);
@@ -9529,6 +9535,7 @@ mod tests {
     /// as inbound; only a response is evidence of the peer.
     #[test]
     fn initiator_keepalive_request_is_no_sign_of_the_peer() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0xD3; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -9590,6 +9597,7 @@ mod tests {
 
     #[test]
     fn data_inactivity_timeout_tears_down_idle_links_and_ignores_keepalives() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0xD2; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -9679,6 +9687,7 @@ mod tests {
 
     #[test]
     fn remote_link_close_runs_full_cleanup() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -9780,6 +9789,7 @@ mod tests {
 
     #[test]
     fn try_step_processes_queued_destination_event_without_consuming_manager() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, _rx) = mpsc::channel(16);
         let (event_tx, event_rx) = mpsc::channel(16);
         let mut lm = LinkManager::new(tx, event_rx, [0xCE; 16], None);
@@ -9816,6 +9826,7 @@ mod tests {
 
     #[test]
     fn test_link_request_without_identity_rejected() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, _rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let mut lm = LinkManager::new(tx, event_rx, [0xDD; 16], None);
@@ -9971,6 +9982,7 @@ mod tests {
 
     #[test]
     fn responder_phy_stats_retain_handshake_sample_and_follow_tracking_gate() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xD4; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let (transport_tx, _transport_rx) = mpsc::channel(16);
@@ -10515,6 +10527,7 @@ mod tests {
 
     #[test]
     fn link_established_channel_fires_when_responder_activates() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0x35; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -10576,6 +10589,7 @@ mod tests {
     /// The initiator keeps its construction-time value (Link.py).
     #[test]
     fn lrrtt_activation_sets_expected_hops_on_destination_side() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0x37; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -10637,6 +10651,7 @@ mod tests {
     /// its RTT. Such values used to panic the whole LinkManager task.
     #[test]
     fn hostile_lrrtt_rtt_activates_responder_without_panicking() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         for peer_rtt in [
             f64::INFINITY,
             f64::NEG_INFINITY,
@@ -10708,6 +10723,7 @@ mod tests {
 
     #[test]
     fn late_resource_control_failure_concludes_once_without_closing_sibling_link_work() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_peer, link) = handshaken_link_pair();
         let id = link.link_id;
         let (transport, mut outgoing) = mpsc::channel(64);
@@ -10764,6 +10780,7 @@ mod tests {
 
     #[test]
     fn request_resource_transfer_can_start_before_responder_lrrtt_activation() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0x36; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let (_initiator, request_data) = Link::new_initiator(dest_hash, 1);
@@ -10836,6 +10853,7 @@ mod tests {
 
     #[test]
     fn responder_accepts_packet_request_before_lrrtt_activation() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0x37; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -11667,6 +11685,7 @@ mod tests {
 
     #[test]
     fn responder_rejects_wrong_interface_before_link_delivery() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -11694,6 +11713,7 @@ mod tests {
 
     #[test]
     fn responder_endpoint_terminal_closes_only_exact_link_owner() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, _transport_rx) = mpsc::channel(8);
@@ -11721,6 +11741,7 @@ mod tests {
 
     #[test]
     fn stale_generation_lifecycle_cannot_close_current_active_state() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, _transport_rx) = mpsc::channel(8);
@@ -11748,6 +11769,7 @@ mod tests {
 
     #[test]
     fn responder_staged_send_rejection_closes_exact_link_owner() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -11788,6 +11810,7 @@ mod tests {
 
     #[test]
     fn responder_send_dropped_by_a_full_link_fifo_keeps_the_link() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -11825,6 +11848,7 @@ mod tests {
 
     #[test]
     fn responder_packet_without_receipt_reports_admission_and_accounts_nothing() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         use crate::link_session::PacketAdmission;
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
@@ -11916,6 +11940,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatched_packet_without_receipt_reports_sent_and_accounts_nothing() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use crate::link_session::PacketAdmission;
         use rns_transport::actor::TransportActor;
         use rns_transport::constants::{InterfaceDirection, InterfaceMode};
@@ -11998,6 +12023,7 @@ mod tests {
 
     #[tokio::test]
     async fn responder_best_effort_media_uses_typed_endpoint_and_reports_drop() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -12034,6 +12060,7 @@ mod tests {
 
     #[test]
     fn responder_close_is_atomic_and_does_not_preempt_teardown_cleanup() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -12069,6 +12096,7 @@ mod tests {
 
     #[test]
     fn rejected_atomic_close_falls_back_to_explicit_cleanup() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -12103,6 +12131,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_drains_owned_endpoint_cleanup_after_ingress_backpressure() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(1);
@@ -12163,6 +12192,7 @@ mod tests {
 
     #[test]
     fn same_id_local_replay_waits_for_old_cleanup_generation_barrier() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xD7; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
@@ -12256,6 +12286,7 @@ mod tests {
 
     #[test]
     fn barrier_ack_waits_for_a_following_lifecycle_drain_before_replay() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xD9; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
@@ -12336,6 +12367,7 @@ mod tests {
 
     #[test]
     fn tombstones_retire_when_the_transport_is_gone() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder) = handshaken_link_pair();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(8);
@@ -12365,6 +12397,7 @@ mod tests {
 
     #[test]
     fn atomic_close_tombstones_same_id_until_exact_lifecycle_and_barrier() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let destination_hash = [0xD8; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_public = identity_key.public_key();
@@ -12468,6 +12501,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_deferred_request_answers_with_the_declared_reply() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (mut sender, receiver) = handshaken_link_pair();
         let link_id = receiver.link_id;
         let (actor, actor_tx) = rns_transport::actor::TransportActor::new();
@@ -12559,6 +12593,7 @@ mod tests {
 
     #[tokio::test]
     async fn deferred_requests_keep_owner_and_resource_reservations() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (mut sender, receiver) = handshaken_link_pair();
         let link_id = receiver.link_id;
         let (actor, actor_tx) = rns_transport::actor::TransportActor::new();
@@ -12720,6 +12755,7 @@ mod tests {
 
     #[test]
     fn identify_before_rtt_is_tracked_for_link_requests() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         // A Python initiator can send LINKIDENTIFY ahead of its RTT packet; the
         // identity must still reach the request handlers that follow it.
         let dest_hash = [0x78u8; 16];
@@ -12813,6 +12849,7 @@ mod tests {
 
     #[test]
     fn destination_request_handler_receives_context_and_enforces_allowlist() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (mut sender_link, mut receiver_link) = handshaken_link_pair();
         let remote_identity = Identity::new();
         let identify = sender_link
@@ -12949,6 +12986,7 @@ mod tests {
 
     #[test]
     fn handler_replies_follow_upstream_and_a_panic_fails_only_its_request() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (mut sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -13026,6 +13064,7 @@ mod tests {
 
     #[test]
     fn completed_request_resource_dispatches_handler_not_resource_callbacks() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(64);
@@ -13191,6 +13230,7 @@ mod tests {
 
     #[test]
     fn channel_packet_is_proved_and_dispatched() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = receiver_link.link_id;
         let receiver_rtt = receiver_link.rtt_secs();
@@ -13451,6 +13491,7 @@ mod tests {
 
     #[test]
     fn channel_send_on_a_closed_transport_is_an_error_not_backpressure() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (initiator, _responder, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = initiator.link_id;
         let (tx, rx) = mpsc::channel(16);
@@ -13489,6 +13530,7 @@ mod tests {
     /// echo round-trip yields matching data counters on both peers.
     #[test]
     fn channel_echo_round_trip_counts_matching_tx_rx_bytes() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         fn payload_len(raw: &[u8]) -> u64 {
             let (_, offset) = rns_wire::header::PacketHeader::unpack(raw).unwrap();
             (raw.len() - offset) as u64
@@ -13655,6 +13697,7 @@ mod tests {
 
     #[test]
     fn responder_handshake_data_is_proved_before_local_delivery() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0xB7; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -13734,6 +13777,7 @@ mod tests {
 
     #[test]
     fn link_packet_delivery_proof_survives_full_transport_ingress() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link, identity_key) = handshaken_link_pair_with_identity();
         let link_id = receiver_link.link_id;
         let encrypted = sender_link
@@ -13818,6 +13862,7 @@ mod tests {
 
     #[test]
     fn resource_control_staging_flushes_in_order_after_transport_saturation() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator, responder, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = responder.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(1);
@@ -13923,6 +13968,7 @@ mod tests {
 
     #[test]
     fn channel_packet_without_open_channel_is_dropped() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = receiver_link.link_id;
         let mut sender_channel = rns_protocol::channel::LinkChannel::new_encrypted(
@@ -13980,6 +14026,7 @@ mod tests {
 
     #[test]
     fn channel_packet_before_active_link_is_not_proved_or_dispatched() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dest_hash = [0x78u8; 16];
         let identity_key = Ed25519PrivateKey::generate();
         let identity_pub = identity_key.public_key();
@@ -14062,6 +14109,7 @@ mod tests {
 
     #[test]
     fn link_packet_proof_marks_channel_sequence_delivered() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = sender_link.link_id;
 
@@ -14133,6 +14181,7 @@ mod tests {
 
     #[test]
     fn send_link_packet_emits_plain_link_data_and_proof_event() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (initiator_link, responder_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = responder_link.link_id;
 
@@ -14404,6 +14453,7 @@ mod tests {
 
     #[test]
     fn resource_wait_accounting_coalesces_and_replays_current_owner_for_new_subscriber() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_, mut local_link, _) = handshaken_link_pair_with_identity();
         local_link.rtt = Some(std::time::Duration::from_secs(90));
         let link_id = local_link.link_id;
@@ -14540,6 +14590,7 @@ mod tests {
 
     #[test]
     fn ordinary_none_and_unknown_contexts_preserve_delivery_policy() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender, receiver, key) = handshaken_link_pair_with_identity();
         let id = receiver.link_id;
         let (tx, mut transport) = mpsc::channel(16);
@@ -14586,6 +14637,7 @@ mod tests {
 
     #[tokio::test]
     async fn delayed_responder_request_cannot_bind_reused_interface_id() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_transport::actor::TransportActor;
         use rns_transport::constants::{InterfaceDirection, InterfaceMode};
         use rns_transport::messages::{InterfaceEntry, InterfaceOwner};
@@ -14897,6 +14949,7 @@ mod tests {
 
     #[test]
     fn inbound_link_data_delivery_is_independent_of_proof_capacity() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (initiator_link, responder_link, identity_key) = handshaken_link_pair_with_identity();
         let link_id = responder_link.link_id;
 
@@ -14957,6 +15010,7 @@ mod tests {
 
     #[test]
     fn stale_links_remain_sendable_for_packets_and_resources() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (initiator_link, mut responder_link, _identity_key) =
             handshaken_link_pair_with_identity();
         let link_id = responder_link.link_id;
@@ -15003,6 +15057,7 @@ mod tests {
 
     #[test]
     fn send_link_resource_emits_resource_proof_event() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_initiator_link, responder_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = responder_link.link_id;
 
@@ -15098,6 +15153,7 @@ mod tests {
 
     #[test]
     fn outbound_resource_can_be_cancelled_through_manager_command() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (peer_link, local_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = local_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -15167,6 +15223,7 @@ mod tests {
 
     #[test]
     fn tick_retries_lost_resource_advertisement() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (peer_link, local_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = local_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -15229,6 +15286,7 @@ mod tests {
 
     #[test]
     fn tick_retries_stalled_inbound_resource_request() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (peer_link, local_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = local_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -15304,6 +15362,7 @@ mod tests {
 
     #[test]
     fn unmatched_valid_link_packet_proof_does_not_record_keepalive_proof() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = sender_link.link_id;
 
@@ -15375,6 +15434,7 @@ mod tests {
     /// rncp_interop covers realistic sizes via the full HMU loop.
     #[tokio::test(flavor = "current_thread")]
     async fn test_split_resource_inbound_reassembles_via_coordinator() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_protocol::resource::{OutboundResource, OutboundTransfer, TransferAction};
 
         let (sender_link, receiver_link) = handshaken_link_pair();
@@ -16015,6 +16075,7 @@ mod tests {
 
     #[test]
     fn one_segment_split_uses_original_hash_for_completion_and_terminal() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let payload = b"small payload through split API".to_vec();
@@ -16108,6 +16169,7 @@ mod tests {
     /// the coordinator allocates nothing per advertised segment.
     #[tokio::test(flavor = "current_thread")]
     async fn test_split_resource_admits_large_total_segments_without_allocation() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_protocol::resource::ResourceFlags;
         use rns_protocol::resource_adv::ResourceAdvertisement;
 
@@ -16217,6 +16279,7 @@ mod tests {
     // kept) when the destination has no request handlers registered.
     #[tokio::test(flavor = "current_thread")]
     async fn test_inbound_request_resource_ignored_without_handlers() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_protocol::resource::ResourceFlags;
         use rns_protocol::resource_adv::ResourceAdvertisement;
 
@@ -16287,6 +16350,7 @@ mod tests {
 
     #[test]
     fn resource_application_policy_accepts_rejects_and_ignores() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -16492,6 +16556,7 @@ mod tests {
 
     #[test]
     fn duplicate_resource_advertisement_does_not_repeat_admission_or_started() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -16566,6 +16631,7 @@ mod tests {
 
     #[test]
     fn invalid_solicited_hmu_immediately_concludes_inbound_resource() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -16669,6 +16735,7 @@ mod tests {
 
     #[test]
     fn inbound_resource_lifecycle_reports_progress_and_completion() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let payload = b"inbound lifecycle".to_vec();
@@ -16831,6 +16898,7 @@ mod tests {
 
     #[test]
     fn corrupt_inbound_resource_concludes_failed_and_releases_ownership() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (sender_link, receiver_link) = handshaken_link_pair();
         let (wrong_sender_link, _) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
@@ -16913,6 +16981,7 @@ mod tests {
 
     #[test]
     fn inter_segment_deadline_concludes_once_and_cleans_coordinator() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
         let resource_id = [0xDA; 32];
@@ -17112,6 +17181,7 @@ mod tests {
 
     #[test]
     fn link_close_accounting_survives_full_legacy_channels_in_actor_order() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (_peer_link, mut local_link, _identity_key) = handshaken_link_pair_with_identity();
         let link_id = local_link.link_id;
         let (transport_tx, _transport_rx) = mpsc::channel(16);
@@ -17269,6 +17339,7 @@ mod tests {
     // the link (the dispatch-exception teardown).
     #[tokio::test(flavor = "current_thread")]
     async fn test_unparseable_advertisement_tears_down_link() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (sender_link, receiver_link) = handshaken_link_pair();
         let link_id = receiver_link.link_id;
 
@@ -17322,6 +17393,7 @@ mod tests {
 
     #[test]
     fn test_real_link_request_handshake() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, mut transport_rx) = mpsc::channel(64);
         let (_event_tx, event_rx) = mpsc::channel(16);
 

@@ -810,6 +810,7 @@ mod tests {
 
     #[tokio::test]
     async fn register_applies_policy_options_and_rejects_reserved_channel_types() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let identity = Identity::new();
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
 
@@ -849,6 +850,7 @@ mod tests {
 
     #[tokio::test]
     async fn registration_announces_and_deregisters_exact_destination() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let identity = Identity::new();
         let public = identity.get_public_key();
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -893,6 +895,7 @@ mod tests {
 
     #[tokio::test]
     async fn deferred_request_handler_answers_from_a_worker_thread() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (actor, transport_tx) = TransportActor::new();
         let dispatch = actor.link_endpoint_dispatch_handle();
         let actor_task = tokio::spawn(actor.run());
@@ -1006,6 +1009,7 @@ mod tests {
 
     #[tokio::test]
     async fn link_session_connects_to_destination_on_same_transport_actor() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (actor, transport_tx) = TransportActor::new();
         let actor_task = tokio::spawn(actor.run());
         let server_identity = Identity::new();
@@ -1104,6 +1108,7 @@ mod tests {
 
     #[tokio::test]
     async fn ratcheted_registration_advertises_and_decrypts_owned_ring() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let identity = Identity::new();
         let app_name = "example.runtime.ratcheted";
         let dir =
@@ -1249,6 +1254,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_ratchet_setup_does_not_leak_transport_registration() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let identity = Identity::new();
         let root = std::env::temp_dir().join(format!(
             "reticulum_runtime_missing_ratchets_{}",
