@@ -7,7 +7,7 @@
 
 [![License: Reticulum License](https://img.shields.io/badge/license-Reticulum%20License-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
-[![Baseline: Reticulum 1.6.1](https://img.shields.io/badge/baseline-Reticulum%201.6.1-success.svg)](https://reticulum.network/)
+[![Baseline: Reticulum 1.6.2](https://img.shields.io/badge/baseline-Reticulum%201.6.2-success.svg)](https://reticulum.network/)
 [![Status](https://img.shields.io/badge/status-experimental-yellow.svg)](#compatibility-notes)
 
 [Reticulum Manual](https://reticulum.network/manual/) |
@@ -36,13 +36,13 @@ a specification, and tracks the reference's wire behavior release by release.
 
 ## Build It
 
-This guide describes the 1.5.5 release, [v1.5.5](https://github.com/ratspeak/rsReticulum/releases/tag/v1.5.5), the source line Ratspeak builds from.
+This guide describes the 1.6.0 release, [v1.6.0](https://github.com/ratspeak/rsReticulum/releases/tag/v1.6.0), the source line Ratspeak builds from.
 
 From a new working directory:
 
 ```bash
 git clone https://github.com/ratspeak/rsReticulum.git
-git -C rsReticulum checkout --detach v1.5.5
+git -C rsReticulum checkout --detach v1.6.0
 cd rsReticulum
 ```
 
@@ -250,7 +250,7 @@ a password and give it only to programs you trust.
 
 Runtime state is kept under `<config-dir>/storage/`. Known destinations and
 received ratchets are stored in `known_destinations.db` and cached announces in
-`cache/announces.db`, SQLite files in the format Python Reticulum 1.6.1 uses.
+`cache/announces.db`, SQLite files in the format Python Reticulum 1.6.2 uses.
 A shared-instance client reads the owner's database and never
 writes it. A database that cannot be opened is replaced by in-memory state for
 that session, with one log line. These stores come from the default
@@ -295,12 +295,12 @@ identity.
 
 ## Compatibility Notes
 
-rsReticulum 1.5.5 follows Python Reticulum 1.6.1, and its tools name that
+rsReticulum 1.6.0 follows Python Reticulum 1.6.2, and its tools name that
 release in `--version`.
 
 Interface discovery announces this stack as `rsRNS`. `rnsd-rs` auto-connects to
-discovered Backbone interfaces announced by Python Reticulum 1.5.7 or later and
-by rsReticulum 1.5.0 or later; `autoconnect_unverified_implementations = yes`
+discovered Backbone interfaces announced by Python Reticulum 1.6.1 or later and
+by rsReticulum 1.6.0 or later; `autoconnect_unverified_implementations = yes`
 in `[reticulum]` allows any. Python Reticulum auto-connects to an rsReticulum
 interface only with that option set.
 

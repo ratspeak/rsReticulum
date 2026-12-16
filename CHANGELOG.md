@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-16
+
 - Follows Reticulum 1.6.2's stamp rules by default: announces, path requests and link requests are checked against their stamp costs, and link requests are always stamped (`StampPolicy`, `LinkStampPolicy`). Embedders can still set their own policy.
 - Interface discovery stamps are made over the info hash itself, as 1.6.2 makes them, and the earlier form is still accepted. `RNS.Stamps`' default workblock (`WORKBLOCK_EXPAND_ROUNDS`) is the non-expanded one.
 - Discovery auto-connects to Backbone hubs on RNS 1.6.1 or rsRNS 1.6.0 and later.

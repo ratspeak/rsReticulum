@@ -1,7 +1,8 @@
 # Rust API
 
-This guide describes the 1.6.0 API (unreleased; v1.5.5 is the latest published). The [1.5 migration
-guide](migrations/1.5.md) covers source and configuration changes.
+This guide describes the 1.6.0 API, published as v1.6.0. The [1.6 migration
+guide](migrations/1.6.md) covers the move from 1.5; the [1.5 migration guide](migrations/1.5.md) covers
+the earlier source and configuration changes.
 
 Application code should begin with `rns_runtime::prelude`. It collects the
 runtime handle and the commonly used identity, destination, packet, Link,
@@ -75,6 +76,9 @@ AutoInterface's interoperable UDP ports or alter Reticulum wire formats.
 The [capacity, IFAC, and receipt migration guide](migrations/capacity-and-receipts.md) describes the capacity boundary introduced in 1.4 and still current in 1.5, including custom-driver ownership and application-controlled admission.
 
 ## Stability
+
+The 1.6 line follows Reticulum 1.6.2: stamps are made and enforced by default, and
+link requests are always stamped. See the [1.6 migration guide](migrations/1.6.md).
 
 The 1.5 line follows Reticulum 1.6.0, and 1.6.1 from 1.5.1. It makes the transport actor's state
 private, marks growing enums and structs `#[non_exhaustive]`, keeps known
