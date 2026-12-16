@@ -626,6 +626,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn responder_replies_to_data_with_proof() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (tx, mut rx) = mpsc::channel::<TransportMessage>(16);
 
         let identity = Identity::new();
@@ -768,6 +769,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn responder_ignores_non_data_packets() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (tx, mut rx) = mpsc::channel::<TransportMessage>(16);
         let identity = Identity::new();
         let spawn_tx = tx.clone();

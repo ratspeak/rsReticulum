@@ -5311,6 +5311,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_inbound_resource_offer_is_rejected() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xAD; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -5646,6 +5647,7 @@ mod tests {
 
     #[tokio::test]
     async fn application_packets_can_answer_while_link_is_stale() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBC; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -5682,6 +5684,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_packet_dropped_by_a_full_link_fifo_is_sent_as_far_as_the_link_knows() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         // Python's `Packet.send` succeeds when the interface drops the frame;
         // only a real transport failure may end the session.
         let destination_hash = [0xBD; 16];
@@ -5873,6 +5876,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_without_proofs_keeps_a_bounded_pending_set() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBB; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -5906,6 +5910,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_packet_without_receipt_reports_its_admission() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBA; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -5955,6 +5960,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_request_starts_a_request_resource() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBE; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -6012,6 +6018,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_resource_is_accepted_and_concludes_matching_request() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBF; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -6146,6 +6153,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_resource_larger_than_advertised_is_rejected_on_received_bytes() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBF; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();
@@ -6422,6 +6430,7 @@ mod tests {
 
     #[tokio::test]
     async fn spooled_response_is_removed_unless_a_requester_receives_it() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let dir = std::env::temp_dir().join(format!(
             "rns-response-spool-{}",
             hex::encode(rns_crypto::random::random_bytes(8))
@@ -6505,6 +6514,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_actor_recovers_and_answers_data_received_after_stale() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xBD; 16];
         let server_signing = Ed25519PrivateKey::generate();
         let server_public = server_signing.public_key();

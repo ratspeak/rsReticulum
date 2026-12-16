@@ -19006,7 +19006,6 @@ txpower = 17
     #[cfg(feature = "rnode-tcp")]
     #[tokio::test]
     async fn strict_init_exposes_exact_successfully_registered_configured_rnode() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_interface::{kiss, rnode};
 
         let template = rnode::RNodeConfig::new("Strict Configured RNode", "tcp://127.0.0.1:1");
@@ -19088,7 +19087,6 @@ txpower = 17
     #[cfg(feature = "rnode-tcp")]
     #[tokio::test]
     async fn configured_rnode_init_routes_explicit_strict_startup_policy() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_interface::{kiss, rnode};
 
         let template = rnode::RNodeConfig::new("Strict Configured RNode", "tcp://127.0.0.1:1");
@@ -19337,7 +19335,6 @@ txpower = 17
     // keeps upstream's.
     #[tokio::test]
     async fn init_options_set_the_transport_hashlist_cap() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         for (cap, expected) in [
             (None, rns_transport::constants::HASHLIST_MAXSIZE),
             (Some(64), 64),
@@ -19381,7 +19378,6 @@ txpower = 17
 
     #[tokio::test]
     async fn init_can_require_an_existing_shared_instance() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (port, control_port) = free_tcp_port_pair().await;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

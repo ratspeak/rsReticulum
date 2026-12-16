@@ -9855,6 +9855,7 @@ mod tests {
 
     #[test]
     fn backend_identity_accepts_link_request_without_raw_signing_key() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, mut rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let (identity, identity_ed25519_pub, _signing_seed) = backend_identity(true);
@@ -9918,6 +9919,7 @@ mod tests {
 
     #[test]
     fn accepted_inbound_link_is_removed_from_owned_destination_on_close() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (transport_tx, _transport_rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let identity = Identity::new();
@@ -10044,6 +10046,7 @@ mod tests {
 
     #[test]
     fn backend_identity_link_request_fails_closed_when_signer_unavailable() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, mut rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let (identity, _identity_ed25519_pub, _signing_seed) = backend_identity(false);
@@ -10061,6 +10064,7 @@ mod tests {
 
     #[test]
     fn test_with_destination_constructor() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, _rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
 
@@ -10103,6 +10107,7 @@ mod tests {
 
     #[test]
     fn live_destination_dispatch_runs_callback_and_preserves_raw_delivery() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
         let identity = Identity::new();
@@ -10146,6 +10151,7 @@ mod tests {
 
     #[test]
     fn live_destination_dispatch_honors_proof_strategy_and_format() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         use rns_identity::destination::ProofStrategy;
 
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
@@ -10957,6 +10963,7 @@ mod tests {
 
     #[test]
     fn test_destination_link_acceptance_gating() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (tx, _transport_rx) = mpsc::channel(64);
         let (_event_tx, event_rx) = mpsc::channel(16);
 
@@ -11125,6 +11132,7 @@ mod tests {
 
     #[test]
     fn responder_binds_request_interface_before_registering_and_proving_link() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let identity = Identity::new();
         let destination_hash =
             Destination::hash_from_name_and_identity("endpoint.binding", Some(&identity.hash));
@@ -11179,6 +11187,7 @@ mod tests {
 
     #[test]
     fn link_interface_command_answers_an_inbound_links_interface() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let identity = Identity::new();
         let destination_hash =
             Destination::hash_from_name_and_identity("endpoint.binding", Some(&identity.hash));
@@ -11218,6 +11227,7 @@ mod tests {
 
     #[test]
     fn responder_counts_lrproof_as_link_outbound() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         // Link.py prove() sends LRPROOF as Link traffic, so a keepalive before
         // LRRTT finds recent outbound and the 360 s default interval: no echo.
         let identity = Identity::new();
@@ -11296,6 +11306,7 @@ mod tests {
 
     #[test]
     fn responder_bind_failure_closes_unbound_link_owner() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let identity = Identity::new();
         let destination_hash =
             Destination::hash_from_name_and_identity("endpoint.bind-failure", Some(&identity.hash));
@@ -11328,6 +11339,7 @@ mod tests {
 
     #[test]
     fn terminal_lifecycle_between_bind_polls_cancels_exact_candidate() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let identity = Identity::new();
         let destination_hash = Destination::hash_from_name_and_identity(
             "endpoint.bind-terminal-race",
@@ -11436,6 +11448,7 @@ mod tests {
 
     #[test]
     fn responder_bind_conflict_publishes_no_handshake_or_foreign_cleanup() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         for result in [
             LinkEndpointBindResult::AlreadyBound,
             LinkEndpointBindResult::Conflict {
@@ -11489,6 +11502,7 @@ mod tests {
 
     #[tokio::test]
     async fn responder_conflict_leaves_preexisting_transport_endpoint_usable() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (actor, transport_tx) = rns_transport::actor::TransportActor::new();
         let actor_task = tokio::spawn(actor.run());
         let (interface_tx, mut interface_rx) = mpsc::channel(8);
@@ -11609,6 +11623,7 @@ mod tests {
 
     #[test]
     fn late_bound_result_releases_only_the_unpublished_endpoint() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let identity = Identity::new();
         let destination_hash =
             Destination::hash_from_name_and_identity("endpoint.late-bound", Some(&identity.hash));
@@ -13313,6 +13328,7 @@ mod tests {
 
     #[test]
     fn backend_identity_signs_channel_packet_delivery_proof() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (identity, identity_ed25519_pub, signing_seed) = backend_identity(true);
         let destination_hash = [0xBC; 16];
         let signing_key = Ed25519PrivateKey::from_bytes(&signing_seed);
@@ -13407,6 +13423,7 @@ mod tests {
 
     #[test]
     fn unavailable_backend_withholds_channel_proof_and_plaintext() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (identity, identity_ed25519_pub, signing_seed, availability) =
             controlled_backend_identity(true);
         let destination_hash = [0xBD; 16];
@@ -13615,6 +13632,7 @@ mod tests {
 
     #[test]
     fn backend_identity_signs_link_packet_delivery_proof() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (identity, identity_ed25519_pub, signing_seed) = backend_identity(true);
         let (transport_tx, mut transport_rx) = mpsc::channel(16);
         let (_event_tx, event_rx) = mpsc::channel(16);
@@ -13943,6 +13961,7 @@ mod tests {
 
     #[test]
     fn link_control_staging_is_bounded() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (transport_tx, _transport_rx) = mpsc::channel(1);
         transport_tx
             .try_send(TransportMessage::DeregisterDestination { hash: [0xF2; 16] })
@@ -14530,6 +14549,7 @@ mod tests {
 
     #[test]
     fn legacy_terminal_notifications_retry_after_local_backpressure() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (packet_tx, mut packet_rx) = mpsc::channel(1);
         let (resource_tx, mut resource_rx) = mpsc::channel(1);
         let (closed_tx, _closed_rx) = mpsc::channel(1);
@@ -15735,6 +15755,7 @@ mod tests {
 
     #[test]
     fn inbound_split_resource_above_reassembly_limit_is_refused() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let size = 16 * 1024;
         let (events, contexts) = drive_split_with_advertised_size(size, Some(size - 1));
         assert_eq!(
@@ -15911,6 +15932,7 @@ mod tests {
 
     #[test]
     fn inbound_resource_taken_as_a_file_is_assembled_on_disk() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dir = tempfile::tempdir().unwrap();
         let size = 16 * 1024;
         let mut run = drive_spooled_split(dir.path(), size, AfterFirstSegment::Continue);
@@ -15951,6 +15973,7 @@ mod tests {
 
     #[test]
     fn inbound_resource_below_the_file_size_keeps_the_memory_limit() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dir = tempfile::tempdir().unwrap();
         let mut run = drive_spooled_split(dir.path(), 16 * 1024 + 1, AfterFirstSegment::Continue);
         assert_eq!(
@@ -16024,6 +16047,7 @@ mod tests {
 
     #[test]
     fn completed_file_without_a_receiver_is_removed() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let dir = tempfile::tempdir().unwrap();
         let run = drive_spooled_split(dir.path(), 0, AfterFirstSegment::Continue);
         assert_eq!(dir_entries(dir.path()), 1);
@@ -17051,6 +17075,7 @@ mod tests {
 
     #[test]
     fn accounting_stream_survives_full_legacy_channels() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let link_id = [0xD1; 16];
         let resource_id = [0xD2; 32];
         let payload = b"capacity-lossless completion".to_vec();
@@ -17164,6 +17189,7 @@ mod tests {
 
     #[test]
     fn accounting_debug_redacts_completion_content() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let event = LinkManagerAccountingEvent::ResourceCompletion(ResourceCompletion {
             link_id: [0xD6; 16],
             resource_hash: [0xD7; 32],
@@ -17294,6 +17320,7 @@ mod tests {
 
     #[test]
     fn closed_accounting_receiver_does_not_block_or_panic() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
         let (accounting_tx, accounting_rx) = mpsc::unbounded_channel();
         drop(accounting_rx);
         let accounting_tx = Some(accounting_tx);

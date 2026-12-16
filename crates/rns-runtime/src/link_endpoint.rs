@@ -575,6 +575,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_proof_does_not_win_interface_race_before_valid_proof() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xA4; 16];
         let signing_key = Ed25519PrivateKey::generate();
         let verify_key = signing_key.public_key();
@@ -632,6 +633,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_proof_only_waits_for_original_timeout() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let destination_hash = [0xA5; 16];
         let signing_key = Ed25519PrivateKey::generate();
         let verify_key = signing_key.public_key();

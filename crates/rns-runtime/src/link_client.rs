@@ -876,6 +876,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_close_uses_authenticated_teardown_payload() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let dest_hash = [0xCC; 16];
         let responder_key = rns_crypto::ed25519::Ed25519PrivateKey::generate();
         let responder_pub = responder_key.public_key();

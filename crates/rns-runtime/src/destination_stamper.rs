@@ -626,9 +626,10 @@ pub(crate) mod test_settings {
         Exclusive { _guard: guard }
     }
 
-    /// Held across a start; dropping it leaves destination stamping off.
+    /// Held exclusively across a start, which configures the process policy;
+    /// dropping it leaves destination stamping off.
     pub(crate) struct Starting {
-        _guard: RwLockReadGuard<'static, ()>,
+        _guard: RwLockWriteGuard<'static, ()>,
     }
 
     impl Drop for Starting {
@@ -639,7 +640,7 @@ pub(crate) mod test_settings {
 
     pub(crate) async fn starting() -> Starting {
         Starting {
-            _guard: LOCK.read().await,
+            _guard: LOCK.write().await,
         }
     }
 

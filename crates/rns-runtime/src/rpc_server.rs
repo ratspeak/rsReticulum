@@ -1155,6 +1155,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rpc_server_auth_and_query() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let shutdown = ShutdownSignal::new();
         let (actor, tx) = rns_transport::actor::TransportActor::new();
         tokio::spawn(actor.run());
@@ -1246,6 +1247,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rpc_server_auth_failure() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let shutdown = ShutdownSignal::new();
         let (tx, _rx) = mpsc::channel(16);
         let rpc_key = b"correct_key".to_vec();
@@ -1271,6 +1273,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rpc_server_multiple_request_types() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let shutdown = ShutdownSignal::new();
         let (actor, tx) = rns_transport::actor::TransportActor::new();
         tokio::spawn(actor.run());
@@ -1305,6 +1308,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_listener_returns_errors_when_transport_actor_is_closed() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let shutdown = ShutdownSignal::new();
         let (tx, rx) = mpsc::channel(1);
         drop(rx);
@@ -1386,6 +1390,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_rpc_server_accepts_python_multiprocessing_client() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         if !python_multiprocessing_available().await {
             return;
         }

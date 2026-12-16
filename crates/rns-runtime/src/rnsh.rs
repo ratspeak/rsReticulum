@@ -2589,6 +2589,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_timers_scale_with_link_rtt_above_their_floors() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, mut command_rx) = mpsc::channel(4);
         let floor = Duration::from_secs(6);
         for (rtt, expected) in [(4.0, Duration::from_secs(12)), (0.5, floor)] {
@@ -2701,6 +2702,7 @@ mod tests {
 
     #[tokio::test]
     async fn unix_pty_stdin_stdout_and_ctrl_d() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
         spawn_ack_manager(command_rx, messages.clone());
@@ -2743,6 +2745,7 @@ mod tests {
 
     #[tokio::test]
     async fn unix_pty_ctrl_c_reaches_foreground_process_group() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
         spawn_ack_manager(command_rx, messages.clone());
@@ -2786,6 +2789,7 @@ mod tests {
 
     #[tokio::test]
     async fn unix_pty_process_is_cleaned_up_on_session_drop() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
         spawn_ack_manager(command_rx, messages);
@@ -2908,6 +2912,7 @@ mod tests {
     // (terminal Closed) session must drop both and never spawn the command.
     #[tokio::test]
     async fn adversarial_denied_session_never_runs_command() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let marker = unique_marker("denied");
         let _ = std::fs::remove_file(&marker);
         let cfg = marker_listener_config(&marker);
@@ -2962,6 +2967,7 @@ mod tests {
     // was never authorized (still WaitIdent). Every message is dropped at the gate.
     #[tokio::test]
     async fn adversarial_unauthorized_session_never_runs_command() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let marker = unique_marker("unauth");
         let _ = std::fs::remove_file(&marker);
         let cfg = marker_listener_config(&marker);
@@ -3011,6 +3017,7 @@ mod tests {
     // drops the VersionInfo while it still waits for identification.
     #[tokio::test]
     async fn identification_queued_ahead_of_version_info_is_applied_first() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let identity_hash = [0xAB; 16];
         for allow_all in [true, false] {
             let mut cfg = marker_listener_config(&unique_marker("order"));
@@ -3068,6 +3075,7 @@ mod tests {
     // are due to authorization, not an impotent test setup.
     #[tokio::test]
     async fn positive_control_authorized_session_runs_command() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let marker = unique_marker("authed");
         let _ = std::fs::remove_file(&marker);
         let cfg = marker_listener_config(&marker);
@@ -3197,6 +3205,7 @@ mod tests {
 
     #[tokio::test]
     async fn incompatible_protocol_terminates_only_that_session() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let cfg = marker_listener_config(&unique_marker("proto"));
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
@@ -3230,6 +3239,7 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_state_message_closes_session_and_link_after_prune_delay() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         tokio::time::pause();
         let cfg = marker_listener_config(&unique_marker("state"));
         let (command_tx, mut command_rx) = mpsc::channel(64);
@@ -3291,6 +3301,7 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_failure_reports_on_stdout_and_exits_255() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
         spawn_ack_manager(command_rx, messages.clone());
@@ -3324,6 +3335,7 @@ mod tests {
 
     #[tokio::test]
     async fn command_exited_arms_post_exit_session_check() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (command_tx, command_rx) = mpsc::channel(64);
         let messages = Arc::new(Mutex::new(Vec::new()));
         spawn_ack_manager(command_rx, messages.clone());
