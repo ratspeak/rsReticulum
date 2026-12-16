@@ -4409,16 +4409,26 @@ mod tests {
         crate::reticulum::ReticulumHandle,
         crate::lifecycle::ShutdownSignal,
     ) {
+        let _starting = crate::destination_stamper::test_settings::starting().await;
+        start_standalone_held(dir).await
+    }
+
+    /// As `start_standalone`, for a caller already holding the stamper settings.
+    async fn start_standalone_held(
+        dir: &tempfile::TempDir,
+    ) -> (
+        crate::reticulum::ReticulumHandle,
+        crate::lifecycle::ShutdownSignal,
+    ) {
         let shutdown = crate::lifecycle::ShutdownSignal::new();
-        let handle =
-            crate::destination_stamper::test_settings::around_init(crate::reticulum::init(
-                Some(dir.path().to_str().unwrap()),
-                Some(dir.path().join("sockets")),
-                shutdown.clone(),
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            ))
-            .await
-            .unwrap();
+        let handle = crate::reticulum::init(
+            Some(dir.path().to_str().unwrap()),
+            Some(dir.path().join("sockets")),
+            shutdown.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        )
+        .await
+        .unwrap();
         (handle, shutdown)
     }
 
@@ -4501,6 +4511,8 @@ mod tests {
 
     #[tokio::test]
     async fn startup_with_unreachable_tcp_client_returns_within_initial_connect_timeout() {
+        // Held across both starts, so waiting for the stamper settings is not start-up time.
+        let _starting = crate::destination_stamper::test_settings::starting().await;
         // Start-up's own cost on this machine, so a slow runner is not a failure.
         let quiet = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -4509,7 +4521,7 @@ mod tests {
         )
         .unwrap();
         let started = std::time::Instant::now();
-        let (_, shutdown) = start_standalone(&quiet).await;
+        let (_, shutdown) = start_standalone_held(&quiet).await;
         let baseline = started.elapsed();
         shutdown.trigger();
 
@@ -4523,7 +4535,7 @@ mod tests {
         )
         .unwrap();
         let started = std::time::Instant::now();
-        let (handle, shutdown) = start_standalone(&dir).await;
+        let (handle, shutdown) = start_standalone_held(&dir).await;
         let elapsed = started.elapsed();
         let stats = handle.interface_stats().await.unwrap();
         shutdown.trigger();

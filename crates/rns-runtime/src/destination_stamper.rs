@@ -556,7 +556,7 @@ pub(crate) mod test_settings {
     /// settings hold it exclusively. The worker and settings are process-wide.
     static LOCK: RwLock<()> = RwLock::const_new(());
 
-    /// Exclusive settings; on release the process defaults return, so a
+    /// Exclusive settings; on release destination stamping goes off again, so a
     /// shared holder never stamps at another test's policy.
     pub(crate) struct Exclusive {
         _guard: RwLockWriteGuard<'static, ()>,
@@ -564,17 +564,28 @@ pub(crate) mod test_settings {
 
     impl Drop for Exclusive {
         fn drop(&mut self) {
-            *super::SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = None;
+            super::configure(unstamped_policy(), None);
         }
     }
 
-    /// The process defaults, with no test changing them while held.
+    /// Destination stamping off, with no test changing it while held.
     pub(crate) async fn shared() -> RwLockReadGuard<'static, ()> {
-        LOCK.read().await
+        resting(LOCK.read().await)
     }
 
     pub(crate) fn blocking_shared() -> RwLockReadGuard<'static, ()> {
-        LOCK.blocking_read()
+        resting(LOCK.blocking_read())
+    }
+
+    fn resting(guard: RwLockReadGuard<'static, ()>) -> RwLockReadGuard<'static, ()> {
+        if super::SETTINGS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            super::configure(unstamped_policy(), None);
+        }
+        guard
     }
 
     /// Upstream 1.6.1's switches with destination stamping off: 1.6.2 also

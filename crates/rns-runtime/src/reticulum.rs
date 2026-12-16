@@ -15696,7 +15696,8 @@ loglevel = 7
                 let mut names = HashSet::new();
                 let mut arrivals = Vec::new();
                 for _ in 0..2 {
-                    let raw = tokio::time::timeout(Duration::from_secs(70), sink.recv())
+                    // Virtual time runs ahead of a loaded machine; only lower bounds are asserted.
+                    let raw = tokio::time::timeout(Duration::from_secs(600), sink.recv())
                         .await
                         .unwrap()
                         .unwrap();
