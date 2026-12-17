@@ -11754,12 +11754,17 @@ fn load_or_create_transport_identity(path: &Path) -> Identity {
     ));
     let created = match identity.to_file(&staged) {
         // A hard link fails when the name exists, so only one creator wins.
-        Ok(()) => std::fs::hard_link(&staged, path),
+        Ok(()) => std::fs::hard_link(&staged, path).or_else(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Err(e),
+            // Android's app sandbox refuses hard links; a rename still publishes a whole file.
+            _ => std::fs::rename(&staged, path),
+        }),
         Err(e) => Err(std::io::Error::other(e.to_string())),
     };
     let _ = std::fs::remove_file(&staged);
     match created {
-        Ok(()) => identity,
+        // A later rename may have replaced ours: the file decides.
+        Ok(()) => Identity::from_file(path).unwrap_or(identity),
         Err(e) => Identity::from_file(path).unwrap_or_else(|_| {
             warn(&e);
             identity
