@@ -703,6 +703,11 @@ enum LinkSessionCommand {
         request_id: [u8; 16],
         result: Result<LinkSessionReceivedResource, LinkSessionResourceError>,
     },
+    Identify {
+        public_key: [u8; 64],
+        signature: [u8; 64],
+        result_tx: oneshot::Sender<Result<(), LinkSessionError>>,
+    },
     Channel(LinkSessionChannelCommand),
     Resource(LinkSessionResourceCommand),
     Close,
@@ -1378,6 +1383,31 @@ impl LinkSessionHandle {
         self.send_resource(Cursor::new(data), options).await
     }
 
+    /// Python `Link.identify`: reveal `identity` to the responder, signed
+    /// over the Link id. Python identifies only on an ACTIVE initiator Link;
+    /// another state is [`LinkSessionError::LinkNotActive`].
+    pub async fn identify(&self, identity: &Identity) -> Result<(), LinkSessionError> {
+        let public_key = identity.get_public_key();
+        let mut signed = Vec::with_capacity(self.link_id.len() + public_key.len());
+        signed.extend_from_slice(&self.link_id);
+        signed.extend_from_slice(&public_key);
+        let signature = identity
+            .sign(&signed)
+            .ok_or(LinkSessionError::IdentificationUnavailable)?;
+        let (result_tx, result_rx) = oneshot::channel();
+        self.command_tx
+            .send(LinkSessionCommand::Identify {
+                public_key,
+                signature,
+                result_tx,
+            })
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?;
+        result_rx
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?
+    }
+
     /// Queue a request to close the session. Return does not wait for teardown,
     /// cleanup or the `Closed` event; it also hides an already-closed command
     /// channel. Continue draining events while waiting for closure.
@@ -1531,6 +1561,36 @@ impl LinkSession {
             tokio::time::sleep(identify_delay).await;
         }
 
+        Self::spawn_actor(
+            transport_tx,
+            link,
+            EstablishedEndpoint {
+                attached_interface,
+                interface_owner,
+                delivery_rx,
+                endpoint_lifecycle_rx,
+                registration,
+            },
+            (
+                config.proof_strategy,
+                config.resource_dir,
+                config.inbound_reassembly_limit,
+            ),
+        )
+    }
+
+    /// Start the actor of an established initiator Link bound to its interface.
+    fn spawn_actor(
+        transport_tx: mpsc::Sender<TransportMessage>,
+        link: Link,
+        endpoint: EstablishedEndpoint,
+        (proof_strategy, resource_dir, inbound_reassembly_limit): (
+            ProofStrategy,
+            Option<PathBuf>,
+            Option<usize>,
+        ),
+    ) -> Result<Self, LinkSessionError> {
+        let link_id = link.link_id;
         let channel_keys = link.session_keys().ok_or(LinkSessionError::LinkCrypto)?;
         let channel =
             LinkChannel::new_encrypted_with_mdu(link_id, link.rtt_secs(), link.mdu, channel_keys);
@@ -1551,14 +1611,14 @@ impl LinkSession {
             (
                 link,
                 channel,
-                config.proof_strategy,
-                config.resource_dir,
-                config.inbound_reassembly_limit,
+                proof_strategy,
+                resource_dir,
+                inbound_reassembly_limit,
             ),
-            attached_interface,
-            interface_owner,
-            delivery_rx,
-            endpoint_lifecycle_rx,
+            endpoint.attached_interface,
+            endpoint.interface_owner,
+            endpoint.delivery_rx,
+            endpoint.endpoint_lifecycle_rx,
             command_rx,
             SessionActorChannels {
                 transport_tx,
@@ -1567,7 +1627,7 @@ impl LinkSession {
                 resource_offer_tx,
                 phy_stats_tx,
             },
-            registration,
+            endpoint.registration,
         ));
 
         Ok(Self {
@@ -1576,6 +1636,15 @@ impl LinkSession {
             resource_offers,
         })
     }
+}
+
+struct EstablishedEndpoint {
+    attached_interface: InterfaceId,
+    interface_owner: Option<rns_transport::messages::InterfaceOwnerId>,
+    delivery_rx: mpsc::Receiver<DestinationEvent>,
+    endpoint_lifecycle_rx:
+        mpsc::UnboundedReceiver<rns_transport::messages::LinkEndpointLifecycleEvent>,
+    registration: crate::link_endpoint::LinkEndpointCleanupGuard,
 }
 
 /// Resolve destination identity metadata, requesting a path if needed, then
@@ -1797,6 +1866,20 @@ async fn run_session_actor(
                             request_id,
                             result,
                         );
+                    }
+                    Some(LinkSessionCommand::Identify { public_key, signature, result_tx }) => {
+                        let result = send_identify(
+                            &transport_tx,
+                            attached_interface,
+                            &mut link,
+                            &public_key,
+                            signature,
+                        ).await;
+                        let transport_failed = matches!(result, Err(LinkSessionError::TransportUnavailable));
+                        let _ = result_tx.send(result);
+                        if transport_failed {
+                            break LinkSessionCloseReason::TransportUnavailable;
+                        }
                     }
                     Some(LinkSessionCommand::Channel(command)) => {
                         state.channel_open = true;
@@ -4708,6 +4791,34 @@ async fn send_unreceipted_packet(
     })
 }
 
+async fn send_identify(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    attached_interface: InterfaceId,
+    link: &mut Link,
+    public_key: &[u8; 64],
+    signature: [u8; 64],
+) -> Result<(), LinkSessionError> {
+    if link.state != LinkState::Active {
+        return Err(LinkSessionError::LinkNotActive);
+    }
+    let identify_data = link
+        .identify_with_fallible(public_key, |_| Some(signature))
+        .map_err(|_| LinkSessionError::LinkCrypto)?;
+    send_raw(
+        transport_tx,
+        attached_interface,
+        link.link_id,
+        build_data_packet(
+            link.link_id,
+            rns_wire::context::PacketContext::LinkIdentify,
+            &identify_data,
+        ),
+    )
+    .await?;
+    link.record_tx(identify_data.len());
+    Ok(())
+}
+
 async fn process_destination_event(
     context: DestinationEventContext<'_>,
     link: &mut Link,
@@ -5251,6 +5362,118 @@ mod tests {
                 message => panic!("unexpected transport message: {message:?}"),
             }
         }
+    }
+
+    struct EstablishedSession {
+        session: LinkSession,
+        responder: Link,
+        delivery_tx: mpsc::Sender<DestinationEvent>,
+        transport_rx: mpsc::Receiver<TransportMessage>,
+        _lifecycle_tx: mpsc::UnboundedSender<rns_transport::messages::LinkEndpointLifecycleEvent>,
+    }
+
+    /// A running session over an established initiator Link on interface 1.
+    fn established_session(proof_strategy: ProofStrategy) -> EstablishedSession {
+        let destination_hash = [0xC7; 16];
+        let server_signing = Ed25519PrivateKey::generate();
+        let server_public = server_signing.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (mut responder, proof_data) =
+            Link::new_responder(&request_data, &server_signing, destination_hash, 1).unwrap();
+        let rtt_data = initiator
+            .validate_proof(&proof_data, &server_public, &server_public.to_bytes())
+            .unwrap();
+        responder.receive_rtt_packet(&rtt_data).unwrap();
+        let (transport_tx, transport_rx) = test_transport_channel(64);
+        let (delivery_tx, delivery_rx) = mpsc::channel(EVENT_BUFFER);
+        let (lifecycle_tx, endpoint_lifecycle_rx) = mpsc::unbounded_channel();
+        let mut registration = crate::link_endpoint::LinkEndpointCleanupGuard::new(
+            transport_tx.clone(),
+            initiator.link_id,
+            LinkEndpointRole::Initiator,
+        );
+        registration.endpoint_bound();
+        let session = LinkSession::spawn_actor(
+            transport_tx,
+            initiator,
+            EstablishedEndpoint {
+                attached_interface: 1,
+                interface_owner: None,
+                delivery_rx,
+                endpoint_lifecycle_rx,
+                registration,
+            },
+            (proof_strategy, None, None),
+        )
+        .unwrap();
+        EstablishedSession {
+            session,
+            responder,
+            delivery_tx,
+            transport_rx,
+            _lifecycle_tx: lifecycle_tx,
+        }
+    }
+
+    /// The next Link packet the session sends with `context`, past keepalives.
+    async fn next_link_packet(
+        rx: &mut mpsc::Receiver<TransportMessage>,
+        context: rns_wire::context::PacketContext,
+    ) -> (rns_wire::header::PacketHeader, Vec<u8>, Bytes) {
+        loop {
+            let sent = next_initiator_endpoint(rx).await;
+            let (header, offset) = rns_wire::header::PacketHeader::unpack(&sent.raw).unwrap();
+            if header.context == context {
+                return (header, sent.raw[offset..].to_vec(), sent.raw);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn identify_reveals_the_identity_over_an_active_link() {
+        let mut established = established_session(ProofStrategy::ProveNone);
+        let identity = Identity::new();
+        established
+            .session
+            .handle
+            .identify(&identity)
+            .await
+            .unwrap();
+        let (_, body, _) = next_link_packet(
+            &mut established.transport_rx,
+            rns_wire::context::PacketContext::LinkIdentify,
+        )
+        .await;
+        assert_eq!(
+            established.responder.handle_identification(&body).unwrap(),
+            identity.get_public_key()
+        );
+        established.session.handle.close().await;
+    }
+
+    #[tokio::test]
+    async fn identify_needs_an_active_link_as_python_does() {
+        let destination_hash = [0xC8; 16];
+        let server_signing = Ed25519PrivateKey::generate();
+        let server_public = server_signing.public_key();
+        let (mut initiator, request_data) = Link::new_initiator(destination_hash, 1);
+        let (_responder, proof_data) =
+            Link::new_responder(&request_data, &server_signing, destination_hash, 1).unwrap();
+        initiator
+            .validate_proof(&proof_data, &server_public, &server_public.to_bytes())
+            .unwrap();
+        initiator.state = LinkState::Stale;
+        let (transport_tx, _transport_rx) = test_transport_channel(1);
+        let identity = Identity::new();
+        let result = send_identify(
+            &transport_tx,
+            1,
+            &mut initiator,
+            &identity.get_public_key(),
+            [0; 64],
+        )
+        .await;
+        assert!(matches!(result, Err(LinkSessionError::LinkNotActive)));
     }
 
     #[test]
