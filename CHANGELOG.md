@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Runtime Links cover what `RNS.Link`, `RNS.Resource` and `RNS.PacketReceipt` offer, so applications drive real Links instead of their own: `connect_link_on_transport` opens a `LinkSession` from a transport actor with Python's establishment timeout, and `LinkSessionHandle` adds `identify`, `establishment_rate`, `no_data_for` and `send_packet_with_receipt`, whose `PacketDeliveryReceipt` concludes delivered, timed out or culled as a `PacketReceipt` does.
+- `LinkHandle` is one handle for initiator and responder Links, as Python's single `RNS.Link`: packets with receipts, Resources with their conclusion and progress, identify, `no_data_for` and close behave alike for both roles. `LinkManager` takes them as `SendLinkPacketWithReceipt`, `SendLinkResourceWithReceipt` and `LinkNoDataFor`.
+- `ResourceOptions::app_flag` sets the application flag on every segment, as `Resource(app_flag=True)`, and Resource receipts carry `transfer_size`, as `get_transfer_size`.
+- rns-runtime forwards rns-transport's `sqlite-store` feature, on by default, so a build without SQLite stores is possible through rns-runtime.
+
 ## 1.6.0 - 2026-12-16
 
 - Follows Reticulum 1.6.2's stamp rules by default: announces, path requests and link requests are checked against their stamp costs, and link requests are always stamped (`StampPolicy`, `LinkStampPolicy`). Embedders can still set their own policy.

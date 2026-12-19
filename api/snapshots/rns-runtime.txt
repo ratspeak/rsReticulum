@@ -529,6 +529,35 @@ pub struct rns_runtime::link_client::LinkClient
 impl rns_runtime::link_client::LinkClient
 pub fn rns_runtime::link_client::LinkClient::new(tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, rns_identity::identity::Identity) -> Self
 pub async fn rns_runtime::link_client::LinkClient::query(&self, [u8; 16], &str, &str, alloc::vec::Vec<u8>, u8, core::time::Duration) -> core::result::Result<alloc::vec::Vec<u8>, rns_runtime::link_client::LinkClientError>
+pub mod rns_runtime::link_handle
+pub enum rns_runtime::link_handle::LinkHandleError
+pub rns_runtime::link_handle::LinkHandleError::ManagerClosed
+pub rns_runtime::link_handle::LinkHandleError::Resource(rns_runtime::link_session::LinkSessionResourceError)
+pub rns_runtime::link_handle::LinkHandleError::Responder(rns_runtime::link_manager::LinkSendError)
+pub rns_runtime::link_handle::LinkHandleError::Session(rns_runtime::link_session::LinkSessionError)
+pub struct rns_runtime::link_handle::LinkHandle
+impl rns_runtime::link_handle::LinkHandle
+pub async fn rns_runtime::link_handle::LinkHandle::close(&self)
+pub async fn rns_runtime::link_handle::LinkHandle::identify(&self, &rns_identity::identity::Identity) -> core::result::Result<(), rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::initiator(rns_runtime::link_session::LinkSessionHandle) -> Self
+pub fn rns_runtime::link_handle::LinkHandle::is_initiator(&self) -> bool
+pub fn rns_runtime::link_handle::LinkHandle::link_id(&self) -> [u8; 16]
+pub async fn rns_runtime::link_handle::LinkHandle::no_data_for(&self) -> core::result::Result<core::time::Duration, rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::responder(tokio::sync::mpsc::bounded::Sender<rns_runtime::link_manager::LinkManagerCommand>, [u8; 16]) -> Self
+pub async fn rns_runtime::link_handle::LinkHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketDeliveryReceipt, rns_runtime::link_handle::LinkHandleError>
+pub async fn rns_runtime::link_handle::LinkHandle::send_resource(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_handle::LinkResourceHandle, rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::session(&self) -> core::option::Option<&rns_runtime::link_session::LinkSessionHandle>
+impl core::convert::From<rns_runtime::link_session::LinkSessionHandle> for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::from(rns_runtime::link_session::LinkSessionHandle) -> Self
+impl core::fmt::Debug for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rns_runtime::link_handle::LinkResourceHandle
+impl rns_runtime::link_handle::LinkResourceHandle
+pub async fn rns_runtime::link_handle::LinkResourceHandle::cancel(&self) -> core::result::Result<bool, rns_runtime::link_handle::LinkHandleError>
+pub async fn rns_runtime::link_handle::LinkResourceHandle::concluded(self) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceReceipt, rns_runtime::link_session::LinkSessionResourceError>
+pub fn rns_runtime::link_handle::LinkResourceHandle::link_id(&self) -> [u8; 16]
+pub fn rns_runtime::link_handle::LinkResourceHandle::progress(&self) -> tokio::sync::watch::Receiver<f64>
+pub fn rns_runtime::link_handle::LinkResourceHandle::resource_id(&self) -> [u8; 32]
 pub mod rns_runtime::link_manager
 pub enum rns_runtime::link_manager::ChannelSendError
 pub rns_runtime::link_manager::ChannelSendError::Channel(rns_protocol::channel::ChannelError)
@@ -602,6 +631,9 @@ pub rns_runtime::link_manager::LinkManagerCommand::DeregisterRequestHandler::res
 pub rns_runtime::link_manager::LinkManagerCommand::LinkInterface
 pub rns_runtime::link_manager::LinkManagerCommand::LinkInterface::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::LinkInterface::result_tx: tokio::sync::oneshot::Sender<core::option::Option<rns_transport::messages::InterfaceId>>
+pub rns_runtime::link_manager::LinkManagerCommand::LinkNoDataFor
+pub rns_runtime::link_manager::LinkManagerCommand::LinkNoDataFor::link_id: [u8; 16]
+pub rns_runtime::link_manager::LinkManagerCommand::LinkNoDataFor::result_tx: tokio::sync::oneshot::Sender<core::option::Option<core::time::Duration>>
 pub rns_runtime::link_manager::LinkManagerCommand::LinkRtt
 pub rns_runtime::link_manager::LinkManagerCommand::LinkRtt::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::LinkRtt::result_tx: tokio::sync::oneshot::Sender<core::option::Option<f64>>
@@ -635,6 +667,11 @@ pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::payload: alloc::vec::Vec<u8>
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacket::result_tx: core::option::Option<tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_manager::LinkPacketSendReceipt, rns_runtime::link_manager::LinkSendError>>>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithReceipt
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithReceipt::link_id: [u8; 16]
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithReceipt::outcome: tokio::sync::oneshot::Sender<rns_runtime::link_session::PacketDeliveryOutcome>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithReceipt::payload: alloc::vec::Vec<u8>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithReceipt::result_tx: tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_manager::LinkPacketSendReceipt, rns_runtime::link_manager::LinkSendError>>
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkPacketWithoutReceipt::payload: alloc::vec::Vec<u8>
@@ -649,6 +686,13 @@ pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResource::auto_compre
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResource::link_id: [u8; 16]
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResource::payload: alloc::vec::Vec<u8>
 pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResource::result_tx: core::option::Option<tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_manager::LinkResourceSendReceipt, rns_runtime::link_manager::LinkSendError>>>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::conclusion: tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_session::LinkSessionResourceReceipt, rns_runtime::link_session::LinkSessionResourceError>>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::link_id: [u8; 16]
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::options: rns_runtime::resource_source::ResourceOptions
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::payload: alloc::vec::Vec<u8>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::progress: tokio::sync::watch::Sender<f64>
+pub rns_runtime::link_manager::LinkManagerCommand::SendLinkResourceWithReceipt::result_tx: tokio::sync::oneshot::Sender<core::result::Result<rns_runtime::link_manager::LinkResourceSendReceipt, rns_runtime::link_manager::LinkSendError>>
 pub rns_runtime::link_manager::LinkManagerCommand::SetAcceptsLinks
 pub rns_runtime::link_manager::LinkManagerCommand::SetAcceptsLinks::accepts: bool
 pub rns_runtime::link_manager::LinkManagerCommand::SetAcceptsLinks::result_tx: core::option::Option<tokio::sync::oneshot::Sender<core::result::Result<(), rns_runtime::link_manager::DestinationControlError>>>
@@ -984,6 +1028,11 @@ pub rns_runtime::link_session::PacketAdmission::Dropped
 pub rns_runtime::link_session::PacketAdmission::Queued
 pub rns_runtime::link_session::PacketAdmission::Queued::depth: usize
 pub rns_runtime::link_session::PacketAdmission::Sent
+pub enum rns_runtime::link_session::PacketDeliveryOutcome
+pub rns_runtime::link_session::PacketDeliveryOutcome::Culled
+pub rns_runtime::link_session::PacketDeliveryOutcome::Delivered
+pub rns_runtime::link_session::PacketDeliveryOutcome::Delivered::rtt: core::time::Duration
+pub rns_runtime::link_session::PacketDeliveryOutcome::TimedOut
 pub struct rns_runtime::link_session::LinkSession
 pub rns_runtime::link_session::LinkSession::events: tokio::sync::mpsc::bounded::Receiver<rns_runtime::link_session::LinkSessionEvent>
 pub rns_runtime::link_session::LinkSession::handle: rns_runtime::link_session::LinkSessionHandle
@@ -1030,18 +1079,24 @@ pub struct rns_runtime::link_session::LinkSessionHandle
 impl rns_runtime::link_session::LinkSessionHandle
 pub fn rns_runtime::link_session::LinkSessionHandle::channel(&self) -> rns_runtime::link_session::LinkSessionChannelHandle
 pub async fn rns_runtime::link_session::LinkSessionHandle::close(&self)
+pub fn rns_runtime::link_session::LinkSessionHandle::establishment_rate(&self) -> core::option::Option<f64>
+pub async fn rns_runtime::link_session::LinkSessionHandle::identify(&self, &rns_identity::identity::Identity) -> core::result::Result<(), rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::inbound_dropped(&self) -> u64
 pub fn rns_runtime::link_session::LinkSessionHandle::link_id(&self) -> [u8; 16]
 pub fn rns_runtime::link_session::LinkSessionHandle::mdu(&self) -> usize
+pub async fn rns_runtime::link_session::LinkSessionHandle::no_data_for(&self) -> core::result::Result<core::time::Duration, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::phy_stats(&self) -> rns_link::link::LinkPhyStats
 pub async fn rns_runtime::link_session::LinkSessionHandle::request(&self, &str, &[u8], core::option::Option<core::time::Duration>) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::request_with_options(&self, &str, rmpv::Value, rns_runtime::link_session::RequestOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::rtt(&self) -> f64
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::LinkSessionPacketReceipt, rns_runtime::link_session::LinkSessionError>
+pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_with_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketDeliveryReceipt, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_without_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource<S>(&self, S, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError> where S: rns_runtime::resource_source::ResourceSource + 'static
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource_bytes(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError>
 pub fn rns_runtime::link_session::LinkSessionHandle::watch_phy_stats(&self) -> tokio::sync::watch::Receiver<rns_link::link::LinkPhyStats>
+impl core::convert::From<rns_runtime::link_session::LinkSessionHandle> for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::from(rns_runtime::link_session::LinkSessionHandle) -> Self
 pub struct rns_runtime::link_session::LinkSessionInboundResourceHandle
 impl rns_runtime::link_session::LinkSessionInboundResourceHandle
 pub async fn rns_runtime::link_session::LinkSessionInboundResourceHandle::cancel(&self) -> core::result::Result<bool, rns_runtime::link_session::LinkSessionResourceError>
@@ -1092,6 +1147,7 @@ pub rns_runtime::link_session::LinkSessionResourceReceipt::last_segment_hash: [u
 pub rns_runtime::link_session::LinkSessionResourceReceipt::link_id: [u8; 16]
 pub rns_runtime::link_session::LinkSessionResourceReceipt::resource_id: [u8; 32]
 pub rns_runtime::link_session::LinkSessionResourceReceipt::total_segments: usize
+pub rns_runtime::link_session::LinkSessionResourceReceipt::transfer_size: usize
 pub struct rns_runtime::link_session::LinkSessionResponse
 pub rns_runtime::link_session::LinkSessionResponse::data: alloc::vec::Vec<u8>
 pub rns_runtime::link_session::LinkSessionResponse::file: core::option::Option<std::path::PathBuf>
@@ -1103,6 +1159,11 @@ pub rns_runtime::link_session::LinkSessionResponse::response_time: core::time::D
 pub rns_runtime::link_session::LinkSessionResponse::response_transfer_size: core::option::Option<u64>
 pub rns_runtime::link_session::LinkSessionResponse::started_at: core::option::Option<std::time::Instant>
 pub rns_runtime::link_session::LinkSessionResponse::value: rmpv::Value
+pub struct rns_runtime::link_session::PacketDeliveryReceipt
+impl rns_runtime::link_session::PacketDeliveryReceipt
+pub async fn rns_runtime::link_session::PacketDeliveryReceipt::concluded(self) -> rns_runtime::link_session::PacketDeliveryOutcome
+pub fn rns_runtime::link_session::PacketDeliveryReceipt::link_id(&self) -> [u8; 16]
+pub fn rns_runtime::link_session::PacketDeliveryReceipt::packet_hash(&self) -> [u8; 32]
 pub struct rns_runtime::link_session::RequestOptions
 pub rns_runtime::link_session::RequestOptions::max_response_size: core::option::Option<usize>
 pub rns_runtime::link_session::RequestOptions::progress: core::option::Option<tokio::sync::watch::Sender<f64>>
@@ -1214,6 +1275,11 @@ pub rns_runtime::prelude::LinkConnectError::IdentityUnavailable(alloc::string::S
 pub rns_runtime::prelude::LinkConnectError::Path(rns_transport::await_path::AwaitPathError)
 pub rns_runtime::prelude::LinkConnectError::Resolve(rns_runtime::destination_resolver::DestinationResolveError)
 pub rns_runtime::prelude::LinkConnectError::Session(rns_runtime::link_session::LinkSessionError)
+pub enum rns_runtime::prelude::LinkHandleError
+pub rns_runtime::prelude::LinkHandleError::ManagerClosed
+pub rns_runtime::prelude::LinkHandleError::Resource(rns_runtime::link_session::LinkSessionResourceError)
+pub rns_runtime::prelude::LinkHandleError::Responder(rns_runtime::link_manager::LinkSendError)
+pub rns_runtime::prelude::LinkHandleError::Session(rns_runtime::link_session::LinkSessionError)
 pub enum rns_runtime::prelude::LinkSessionChannelError
 pub rns_runtime::prelude::LinkSessionChannelError::Channel(rns_protocol::channel::ChannelError)
 pub rns_runtime::prelude::LinkSessionChannelError::LinkNotActive
@@ -1291,6 +1357,11 @@ pub rns_runtime::prelude::LinkSessionResourceError::TooLarge
 pub rns_runtime::prelude::LinkSessionResourceError::TooLarge::max: usize
 pub rns_runtime::prelude::LinkSessionResourceError::TooLarge::size: u64
 pub rns_runtime::prelude::LinkSessionResourceError::TransportUnavailable
+pub enum rns_runtime::prelude::PacketDeliveryOutcome
+pub rns_runtime::prelude::PacketDeliveryOutcome::Culled
+pub rns_runtime::prelude::PacketDeliveryOutcome::Delivered
+pub rns_runtime::prelude::PacketDeliveryOutcome::Delivered::rtt: core::time::Duration
+pub rns_runtime::prelude::PacketDeliveryOutcome::TimedOut
 #[non_exhaustive] pub enum rns_runtime::prelude::RNodeReadinessError
 pub rns_runtime::prelude::RNodeReadinessError::ObservationClosed
 pub rns_runtime::prelude::RNodeReadinessError::ObservationClosed::last: alloc::sync::Arc<rns_interface::rnode::RNodeRuntimeSnapshot>
@@ -1494,6 +1565,29 @@ pub rns_runtime::prelude::LinkConnectOptions::path_timeout: core::time::Duration
 pub rns_runtime::prelude::LinkConnectOptions::track_phy_stats: bool
 impl core::default::Default for rns_runtime::reticulum::LinkConnectOptions
 pub fn rns_runtime::reticulum::LinkConnectOptions::default() -> Self
+pub struct rns_runtime::prelude::LinkHandle
+impl rns_runtime::link_handle::LinkHandle
+pub async fn rns_runtime::link_handle::LinkHandle::close(&self)
+pub async fn rns_runtime::link_handle::LinkHandle::identify(&self, &rns_identity::identity::Identity) -> core::result::Result<(), rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::initiator(rns_runtime::link_session::LinkSessionHandle) -> Self
+pub fn rns_runtime::link_handle::LinkHandle::is_initiator(&self) -> bool
+pub fn rns_runtime::link_handle::LinkHandle::link_id(&self) -> [u8; 16]
+pub async fn rns_runtime::link_handle::LinkHandle::no_data_for(&self) -> core::result::Result<core::time::Duration, rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::responder(tokio::sync::mpsc::bounded::Sender<rns_runtime::link_manager::LinkManagerCommand>, [u8; 16]) -> Self
+pub async fn rns_runtime::link_handle::LinkHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketDeliveryReceipt, rns_runtime::link_handle::LinkHandleError>
+pub async fn rns_runtime::link_handle::LinkHandle::send_resource(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_handle::LinkResourceHandle, rns_runtime::link_handle::LinkHandleError>
+pub fn rns_runtime::link_handle::LinkHandle::session(&self) -> core::option::Option<&rns_runtime::link_session::LinkSessionHandle>
+impl core::convert::From<rns_runtime::link_session::LinkSessionHandle> for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::from(rns_runtime::link_session::LinkSessionHandle) -> Self
+impl core::fmt::Debug for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rns_runtime::prelude::LinkResourceHandle
+impl rns_runtime::link_handle::LinkResourceHandle
+pub async fn rns_runtime::link_handle::LinkResourceHandle::cancel(&self) -> core::result::Result<bool, rns_runtime::link_handle::LinkHandleError>
+pub async fn rns_runtime::link_handle::LinkResourceHandle::concluded(self) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceReceipt, rns_runtime::link_session::LinkSessionResourceError>
+pub fn rns_runtime::link_handle::LinkResourceHandle::link_id(&self) -> [u8; 16]
+pub fn rns_runtime::link_handle::LinkResourceHandle::progress(&self) -> tokio::sync::watch::Receiver<f64>
+pub fn rns_runtime::link_handle::LinkResourceHandle::resource_id(&self) -> [u8; 32]
 pub struct rns_runtime::prelude::LinkSession
 pub rns_runtime::prelude::LinkSession::events: tokio::sync::mpsc::bounded::Receiver<rns_runtime::link_session::LinkSessionEvent>
 pub rns_runtime::prelude::LinkSession::handle: rns_runtime::link_session::LinkSessionHandle
@@ -1523,18 +1617,24 @@ pub struct rns_runtime::prelude::LinkSessionHandle
 impl rns_runtime::link_session::LinkSessionHandle
 pub fn rns_runtime::link_session::LinkSessionHandle::channel(&self) -> rns_runtime::link_session::LinkSessionChannelHandle
 pub async fn rns_runtime::link_session::LinkSessionHandle::close(&self)
+pub fn rns_runtime::link_session::LinkSessionHandle::establishment_rate(&self) -> core::option::Option<f64>
+pub async fn rns_runtime::link_session::LinkSessionHandle::identify(&self, &rns_identity::identity::Identity) -> core::result::Result<(), rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::inbound_dropped(&self) -> u64
 pub fn rns_runtime::link_session::LinkSessionHandle::link_id(&self) -> [u8; 16]
 pub fn rns_runtime::link_session::LinkSessionHandle::mdu(&self) -> usize
+pub async fn rns_runtime::link_session::LinkSessionHandle::no_data_for(&self) -> core::result::Result<core::time::Duration, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::phy_stats(&self) -> rns_link::link::LinkPhyStats
 pub async fn rns_runtime::link_session::LinkSessionHandle::request(&self, &str, &[u8], core::option::Option<core::time::Duration>) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::request_with_options(&self, &str, rmpv::Value, rns_runtime::link_session::RequestOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResponse, rns_runtime::link_session::LinkSessionError>
 pub fn rns_runtime::link_session::LinkSessionHandle::rtt(&self) -> f64
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::LinkSessionPacketReceipt, rns_runtime::link_session::LinkSessionError>
+pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_with_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketDeliveryReceipt, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_packet_without_receipt(&self, alloc::vec::Vec<u8>) -> core::result::Result<rns_runtime::link_session::PacketAdmission, rns_runtime::link_session::LinkSessionError>
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource<S>(&self, S, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError> where S: rns_runtime::resource_source::ResourceSource + 'static
 pub async fn rns_runtime::link_session::LinkSessionHandle::send_resource_bytes(&self, alloc::vec::Vec<u8>, rns_runtime::resource_source::ResourceOptions) -> core::result::Result<rns_runtime::link_session::LinkSessionResourceHandle, rns_runtime::link_session::LinkSessionResourceError>
 pub fn rns_runtime::link_session::LinkSessionHandle::watch_phy_stats(&self) -> tokio::sync::watch::Receiver<rns_link::link::LinkPhyStats>
+impl core::convert::From<rns_runtime::link_session::LinkSessionHandle> for rns_runtime::link_handle::LinkHandle
+pub fn rns_runtime::link_handle::LinkHandle::from(rns_runtime::link_session::LinkSessionHandle) -> Self
 pub struct rns_runtime::prelude::LinkSessionResourceOffer
 impl rns_runtime::link_session::LinkSessionResourceOffer
 pub async fn rns_runtime::link_session::LinkSessionResourceOffer::accept(self) -> core::result::Result<rns_runtime::link_session::LinkSessionInboundResourceHandle, rns_runtime::link_session::LinkSessionResourceError>
@@ -1566,6 +1666,11 @@ pub async fn rns_runtime::reticulum::OutboundPacket<'_>::resend(&mut self) -> co
 pub async fn rns_runtime::reticulum::OutboundPacket<'_>::send(&mut self) -> core::result::Result<rns_runtime::reticulum::SendResult, rns_runtime::reticulum::SendError>
 impl core::fmt::Debug for rns_runtime::reticulum::OutboundPacket<'_>
 pub fn rns_runtime::reticulum::OutboundPacket<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rns_runtime::prelude::PacketDeliveryReceipt
+impl rns_runtime::link_session::PacketDeliveryReceipt
+pub async fn rns_runtime::link_session::PacketDeliveryReceipt::concluded(self) -> rns_runtime::link_session::PacketDeliveryOutcome
+pub fn rns_runtime::link_session::PacketDeliveryReceipt::link_id(&self) -> [u8; 16]
+pub fn rns_runtime::link_session::PacketDeliveryReceipt::packet_hash(&self) -> [u8; 32]
 pub struct rns_runtime::prelude::PacketReceiptHandle
 pub rns_runtime::prelude::PacketReceiptHandle::packet_hash: [u8; 32]
 pub rns_runtime::prelude::PacketReceiptHandle::truncated_hash: [u8; 16]
@@ -1613,6 +1718,7 @@ pub fn rns_runtime::destination_runtime::ResourceAcceptPolicy::new(impl core::op
 impl core::fmt::Debug for rns_runtime::destination_runtime::ResourceAcceptPolicy
 pub fn rns_runtime::destination_runtime::ResourceAcceptPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rns_runtime::prelude::ResourceOptions
+pub rns_runtime::prelude::ResourceOptions::app_flag: bool
 pub rns_runtime::prelude::ResourceOptions::auto_compress: bool
 pub rns_runtime::prelude::ResourceOptions::metadata: core::option::Option<alloc::vec::Vec<u8>>
 pub struct rns_runtime::prelude::ReticulumHandle
@@ -1714,6 +1820,7 @@ pub rns_runtime::prelude::StartupRNodeRuntime::interface_id: rns_interface::trai
 pub rns_runtime::prelude::StartupRNodeRuntime::observer: rns_runtime::reticulum::RNodeRuntimeObserver
 pub trait rns_runtime::prelude::ResourceSource: alloc::io::read::Read + core::io::seek::Seek + core::marker::Send
 impl<T> rns_runtime::resource_source::ResourceSource for T where T: alloc::io::read::Read + core::io::seek::Seek + core::marker::Send
+pub async fn rns_runtime::prelude::connect_link_on_transport(&tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, [u8; 16], rns_identity::identity::Identity, rns_runtime::reticulum::LinkConnectOptions) -> core::result::Result<rns_runtime::link_session::LinkSession, rns_runtime::reticulum::LinkConnectError>
 pub async fn rns_runtime::prelude::init(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
 pub async fn rns_runtime::prelude::init_with_options(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
 pub async fn rns_runtime::prelude::init_with_options_and_rnode_startup_options(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions, rns_interface::rnode::RNodeStartupOptions) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
@@ -1761,6 +1868,7 @@ pub rns_runtime::resource_source::ResourceSourceError::Protocol(rns_protocol::re
 pub rns_runtime::resource_source::ResourceSourceError::TooLarge
 pub rns_runtime::resource_source::ResourceSourceError::TooManySegments
 pub struct rns_runtime::resource_source::ResourceOptions
+pub rns_runtime::resource_source::ResourceOptions::app_flag: bool
 pub rns_runtime::resource_source::ResourceOptions::auto_compress: bool
 pub rns_runtime::resource_source::ResourceOptions::metadata: core::option::Option<alloc::vec::Vec<u8>>
 pub trait rns_runtime::resource_source::ResourceSource: alloc::io::read::Read + core::io::seek::Seek + core::marker::Send
@@ -2121,6 +2229,7 @@ pub rns_runtime::reticulum::StartupRNodeRuntime::observer: rns_runtime::reticulu
 pub const rns_runtime::reticulum::BLACKHOLE_LINK_COST: f64
 pub const rns_runtime::reticulum::DEFAULT_ANNOUNCE_SUBSCRIPTION_CAPACITY: usize
 pub fn rns_runtime::reticulum::configure_destination_stamper(core::option::Option<&str>, &rns_runtime::reticulum::InitOptions) -> core::result::Result<(), rns_runtime::reticulum::ReticulumError>
+pub async fn rns_runtime::reticulum::connect_link_on_transport(&tokio::sync::mpsc::bounded::Sender<rns_transport::messages::TransportMessage>, [u8; 16], rns_identity::identity::Identity, rns_runtime::reticulum::LinkConnectOptions) -> core::result::Result<rns_runtime::link_session::LinkSession, rns_runtime::reticulum::LinkConnectError>
 pub fn rns_runtime::reticulum::get_instance() -> core::option::Option<&'static rns_runtime::reticulum::ReticulumHandle>
 pub async fn rns_runtime::reticulum::init(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
 pub async fn rns_runtime::reticulum::init_with_options(core::option::Option<&str>, core::option::Option<std::path::PathBuf>, rns_runtime::lifecycle::ShutdownSignal, alloc::sync::Arc<core::sync::atomic::AtomicBool>, rns_runtime::reticulum::InitOptions) -> core::result::Result<rns_runtime::reticulum::ReticulumHandle, rns_runtime::reticulum::ReticulumError>
