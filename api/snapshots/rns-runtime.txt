@@ -1562,6 +1562,7 @@ pub rns_runtime::prelude::LinkConnectOptions::establishment_timeout: core::optio
 pub rns_runtime::prelude::LinkConnectOptions::identify: bool
 pub rns_runtime::prelude::LinkConnectOptions::inbound_reassembly_limit: core::option::Option<usize>
 pub rns_runtime::prelude::LinkConnectOptions::path_timeout: core::time::Duration
+pub rns_runtime::prelude::LinkConnectOptions::proof_strategy: rns_identity::destination::ProofStrategy
 pub rns_runtime::prelude::LinkConnectOptions::track_phy_stats: bool
 impl core::default::Default for rns_runtime::reticulum::LinkConnectOptions
 pub fn rns_runtime::reticulum::LinkConnectOptions::default() -> Self
@@ -2023,6 +2024,7 @@ pub rns_runtime::reticulum::LinkConnectOptions::establishment_timeout: core::opt
 pub rns_runtime::reticulum::LinkConnectOptions::identify: bool
 pub rns_runtime::reticulum::LinkConnectOptions::inbound_reassembly_limit: core::option::Option<usize>
 pub rns_runtime::reticulum::LinkConnectOptions::path_timeout: core::time::Duration
+pub rns_runtime::reticulum::LinkConnectOptions::proof_strategy: rns_identity::destination::ProofStrategy
 pub rns_runtime::reticulum::LinkConnectOptions::track_phy_stats: bool
 impl core::default::Default for rns_runtime::reticulum::LinkConnectOptions
 pub fn rns_runtime::reticulum::LinkConnectOptions::default() -> Self

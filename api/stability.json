@@ -87,8 +87,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-runtime.txt",
-      "itemCount": 2656,
-      "sha256": "2c6d4d18a471ce72f2d310f472c77eedf9a834ca7f9093c2d176dc56620eb997"
+      "itemCount": 2658,
+      "sha256": "3dd4d542d11a7a66bcfc49b3110e82c4e3fd327d6397a7cbe860be4fce1ef406"
     },
     {
       "name": "rns-tools",

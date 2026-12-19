@@ -1199,6 +1199,10 @@ pub struct LinkConnectOptions {
     /// accepted to a file is not bound by it. See
     /// [`rns_protocol::resource::DEFAULT_INBOUND_REASSEMBLY_LIMIT`].
     pub inbound_reassembly_limit: Option<usize>,
+    /// Proof policy for inbound Link packets, as the owning Destination's
+    /// in Python: `ProveAll` proves each before it is delivered, as an
+    /// application calling `packet.prove()` on receipt does.
+    pub proof_strategy: rns_identity::destination::ProofStrategy,
 }
 
 impl Default for LinkConnectOptions {
@@ -1212,6 +1216,7 @@ impl Default for LinkConnectOptions {
             inbound_reassembly_limit: Some(
                 rns_protocol::resource::DEFAULT_INBOUND_REASSEMBLY_LIMIT,
             ),
+            proof_strategy: rns_identity::destination::ProofStrategy::ProveNone,
         }
     }
 }
@@ -1322,7 +1327,7 @@ async fn resolve_link_session_config(
         client_label: options.client_label.clone(),
         identify: options.identify,
         track_phy_stats: options.track_phy_stats,
-        proof_strategy: rns_identity::destination::ProofStrategy::ProveNone,
+        proof_strategy: options.proof_strategy,
         resource_dir: runtime
             .map(|runtime| StoragePaths::from_config_dir(&runtime.config_dir).resource_dir),
         inbound_reassembly_limit: options.inbound_reassembly_limit,
@@ -14879,6 +14884,7 @@ loglevel = 7
             identify: true,
             track_phy_stats: true,
             inbound_reassembly_limit: Some(7),
+            proof_strategy: rns_identity::destination::ProofStrategy::ProveAll,
         };
         let config = resolve_link_session_config(
             &handle.transport_tx,
@@ -14896,6 +14902,10 @@ loglevel = 7
         assert!(config.track_phy_stats);
         assert!(config.identify);
         assert_eq!(config.inbound_reassembly_limit, Some(7));
+        assert_eq!(
+            config.proof_strategy,
+            rns_identity::destination::ProofStrategy::ProveAll
+        );
         responder.await.unwrap();
     }
 
