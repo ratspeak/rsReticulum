@@ -705,6 +705,9 @@ enum LinkSessionCommand {
         request_id: [u8; 16],
         result: Result<LinkSessionReceivedResource, LinkSessionResourceError>,
     },
+    NoDataFor {
+        result_tx: oneshot::Sender<Duration>,
+    },
     Identify {
         public_key: [u8; 64],
         signature: [u8; 64],
@@ -1419,6 +1422,17 @@ impl LinkSessionHandle {
             .map_err(|_| LinkSessionError::SessionClosed)?
     }
 
+    /// Python `Link.no_data_for`: time since payload data last crossed the
+    /// Link in either direction; keepalives do not count.
+    pub async fn no_data_for(&self) -> Result<Duration, LinkSessionError> {
+        let (result_tx, result_rx) = oneshot::channel();
+        self.command_tx
+            .send(LinkSessionCommand::NoDataFor { result_tx })
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?;
+        result_rx.await.map_err(|_| LinkSessionError::SessionClosed)
+    }
+
     /// Queue a request to close the session. Return does not wait for teardown,
     /// cleanup or the `Closed` event; it also hides an already-closed command
     /// channel. Continue draining events while waiting for closure.
@@ -1878,6 +1892,9 @@ async fn run_session_actor(
                             request_id,
                             result,
                         );
+                    }
+                    Some(LinkSessionCommand::NoDataFor { result_tx }) => {
+                        let _ = result_tx.send(link.no_data_for());
                     }
                     Some(LinkSessionCommand::Identify { public_key, signature, result_tx }) => {
                         let result = send_identify(
@@ -5477,6 +5494,23 @@ mod tests {
             "{rate:?}"
         );
         established.session.handle.close().await;
+    }
+
+    #[tokio::test]
+    async fn no_data_for_counts_from_the_last_payload_packet() {
+        let mut established = established_session(ProofStrategy::ProveNone);
+        let handle = established.session.handle.clone();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(handle.no_data_for().await.unwrap() >= Duration::from_millis(60));
+
+        handle.send_packet(b"data".to_vec()).await.unwrap();
+        next_link_packet(
+            &mut established.transport_rx,
+            rns_wire::context::PacketContext::None,
+        )
+        .await;
+        assert!(handle.no_data_for().await.unwrap() < Duration::from_millis(60));
+        handle.close().await;
     }
 
     #[tokio::test]
