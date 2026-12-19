@@ -1180,6 +1180,7 @@ pub struct LinkSessionHandle {
     link_id: [u8; 16],
     mdu: usize,
     rtt: f64,
+    establishment_rate: Option<f64>,
     command_tx: mpsc::Sender<LinkSessionCommand>,
     phy_stats_rx: watch::Receiver<LinkPhyStats>,
     inbound_dropped: Arc<AtomicU64>,
@@ -1204,6 +1205,12 @@ impl LinkSessionHandle {
     /// Round-trip time in seconds measured when the link proof arrived.
     pub fn rtt(&self) -> f64 {
         self.rtt
+    }
+
+    /// Python `Link.get_establishment_rate`: the handshake's data rate in bits
+    /// per second, `None` when the RTT was too short to measure.
+    pub fn establishment_rate(&self) -> Option<f64> {
+        self.establishment_rate
     }
 
     /// Latest physical-layer measurements observed for this Link.
@@ -1607,6 +1614,7 @@ impl LinkSession {
             link_id,
             mdu: link.mdu,
             rtt: link.rtt_secs(),
+            establishment_rate: link.get_establishment_rate(),
             command_tx: command_tx.clone(),
             phy_stats_rx,
             inbound_dropped: event_tx.dropped(),
@@ -5461,6 +5469,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_handle_reports_the_establishment_rate_in_bits_per_second() {
+        let established = established_session(ProofStrategy::ProveNone);
+        let rate = established.session.handle.establishment_rate();
+        assert!(
+            rate.is_some_and(|rate| rate.is_finite() && rate > 0.0),
+            "{rate:?}"
+        );
+        established.session.handle.close().await;
+    }
+
+    #[tokio::test]
     async fn identify_needs_an_active_link_as_python_does() {
         let destination_hash = [0xC8; 16];
         let server_signing = Ed25519PrivateKey::generate();
@@ -6803,6 +6822,7 @@ mod tests {
             link_id,
             mdu,
             rtt: 0.0,
+            establishment_rate: None,
             command_tx: command_tx.clone(),
             phy_stats_rx,
             inbound_dropped: event_tx.dropped(),
