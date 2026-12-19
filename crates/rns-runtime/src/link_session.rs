@@ -177,6 +177,67 @@ pub enum PacketAdmission {
     Dropped,
 }
 
+/// How a Link packet's receipt concluded, as Python's `PacketReceipt` status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketDeliveryOutcome {
+    /// A valid proof arrived; `rtt` is the receipt's `get_rtt()`.
+    Delivered { rtt: Duration },
+    /// No proof within the receipt's timeout (`PacketReceipt.FAILED`).
+    TimedOut,
+    /// Dropped past `Transport.MAX_RECEIPTS` (`PacketReceipt.CULLED`).
+    Culled,
+}
+
+/// Python's `PacketReceipt` for one Link packet. It concludes `Delivered` on
+/// a valid proof, or `TimedOut` at the first once-a-second check after the
+/// Link's proof timeout (`rtt` times the traffic timeout factor), as
+/// `Transport.jobs` checks receipts. Dropping it changes nothing on the Link.
+#[derive(Debug)]
+pub struct PacketDeliveryReceipt {
+    link_id: [u8; 16],
+    packet_hash: [u8; 32],
+    deadline: Option<Instant>,
+    conclusion_rx: oneshot::Receiver<PacketDeliveryOutcome>,
+}
+
+impl PacketDeliveryReceipt {
+    pub(crate) fn new(
+        link_id: [u8; 16],
+        packet_hash: [u8; 32],
+        deadline: Option<Instant>,
+        conclusion_rx: oneshot::Receiver<PacketDeliveryOutcome>,
+    ) -> Self {
+        Self {
+            link_id,
+            packet_hash,
+            deadline,
+            conclusion_rx,
+        }
+    }
+
+    pub fn link_id(&self) -> [u8; 16] {
+        self.link_id
+    }
+
+    pub fn packet_hash(&self) -> [u8; 32] {
+        self.packet_hash
+    }
+
+    /// Wait for the conclusion. A receipt whose Link has ended can no longer
+    /// be proved; it times out at its deadline, as a Python receipt does.
+    pub async fn concluded(self) -> PacketDeliveryOutcome {
+        match self.conclusion_rx.await {
+            Ok(conclusion) => conclusion,
+            Err(_) => {
+                if let Some(deadline) = self.deadline {
+                    tokio::time::sleep_until(deadline.into()).await;
+                }
+                PacketDeliveryOutcome::TimedOut
+            }
+        }
+    }
+}
+
 /// Python `Transport.MAX_RECEIPTS`.
 const MAX_PENDING_PROOFS: usize = 1024;
 
@@ -189,17 +250,37 @@ const RECEIPT_CULL_INTERVAL: Duration = Duration::from_secs(1);
 /// first cull after the Link's proof timeout (`Packet.py`
 /// `PacketReceipt.timeout`, culled by `Transport.jobs` once a second). A proof
 /// for a forgotten packet is ignored, as Python ignores a culled receipt's.
+/// A tracked packet's receipt learns which of these happened.
 #[derive(Default)]
 pub(crate) struct PendingProofs {
-    sent_at: HashMap<[u8; 32], (Instant, Duration)>,
+    sent_at: HashMap<[u8; 32], PendingProof>,
     order: VecDeque<[u8; 32]>,
     last_culled: Option<Instant>,
+}
+
+struct PendingProof {
+    sent: Instant,
+    timeout: Duration,
+    conclusion: Option<oneshot::Sender<PacketDeliveryOutcome>>,
+}
+
+impl PendingProof {
+    fn conclude(self, conclusion: PacketDeliveryOutcome) {
+        if let Some(tx) = self.conclusion {
+            let _ = tx.send(conclusion);
+        }
+    }
 }
 
 impl PendingProofs {
     pub(crate) fn insert(&mut self, packet_hash: [u8; 32], now: Instant, timeout: Duration) {
         self.cull(now);
-        if self.sent_at.insert(packet_hash, (now, timeout)).is_none() {
+        let pending = PendingProof {
+            sent: now,
+            timeout,
+            conclusion: None,
+        };
+        if self.sent_at.insert(packet_hash, pending).is_none() {
             self.order.push_back(packet_hash);
         }
         while self.sent_at.len() > MAX_PENDING_PROOFS {
@@ -212,10 +293,31 @@ impl PendingProofs {
         }
     }
 
+    /// Report a pending packet's conclusion; returns its timeout deadline.
+    pub(crate) fn track(
+        &mut self,
+        packet_hash: &[u8; 32],
+        conclusion: oneshot::Sender<PacketDeliveryOutcome>,
+    ) -> Option<Instant> {
+        let pending = self.sent_at.get_mut(packet_hash)?;
+        pending.conclusion = Some(conclusion);
+        pending.sent.checked_add(pending.timeout)
+    }
+
     /// A proof arrived: true when its packet is still pending.
     pub(crate) fn remove(&mut self, packet_hash: &[u8; 32], now: Instant) -> bool {
         self.cull(now);
-        self.sent_at.remove(packet_hash).is_some()
+        let Some(pending) = self.sent_at.remove(packet_hash) else {
+            return false;
+        };
+        let rtt = now.saturating_duration_since(pending.sent);
+        pending.conclude(PacketDeliveryOutcome::Delivered { rtt });
+        true
+    }
+
+    /// The periodic receipt check, so timeouts conclude without traffic.
+    pub(crate) fn poll(&mut self, now: Instant) {
+        self.cull(now);
     }
 
     fn cull(&mut self, now: Instant) {
@@ -235,8 +337,10 @@ impl PendingProofs {
                 None => {
                     self.order.pop_front();
                 }
-                Some(&(sent, timeout)) if now.saturating_duration_since(sent) > timeout => {
-                    self.sent_at.remove(hash);
+                Some(pending) if now.saturating_duration_since(pending.sent) > pending.timeout => {
+                    if let Some(pending) = self.sent_at.remove(hash) {
+                        pending.conclude(PacketDeliveryOutcome::TimedOut);
+                    }
                     self.order.pop_front();
                 }
                 Some(_) => break,
@@ -246,7 +350,8 @@ impl PendingProofs {
 
     fn cull_oldest(&mut self) {
         while let Some(hash) = self.order.pop_front() {
-            if self.sent_at.remove(&hash).is_some() {
+            if let Some(pending) = self.sent_at.remove(&hash) {
+                pending.conclude(PacketDeliveryOutcome::Culled);
                 return;
             }
         }
@@ -690,6 +795,10 @@ enum LinkSessionCommand {
     SendPacketWithoutReceipt {
         payload: Vec<u8>,
         result_tx: oneshot::Sender<Result<PacketAdmission, LinkSessionError>>,
+    },
+    SendPacketWithReceipt {
+        payload: Vec<u8>,
+        result_tx: oneshot::Sender<Result<PacketDeliveryReceipt, LinkSessionError>>,
     },
     Request {
         path: String,
@@ -1284,6 +1393,28 @@ impl LinkSessionHandle {
             .map_err(|_| LinkSessionError::SessionClosed)?
     }
 
+    /// Python's `Packet(link, data).send()` and its receipt: send one packet
+    /// within the Link MDU and learn whether its proof arrived in time.
+    pub async fn send_packet_with_receipt(
+        &self,
+        payload: Vec<u8>,
+    ) -> Result<PacketDeliveryReceipt, LinkSessionError> {
+        if payload.len() > self.mdu {
+            return Err(LinkSessionError::PayloadTooLarge {
+                actual: payload.len(),
+                max: self.mdu,
+            });
+        }
+        let (result_tx, result_rx) = oneshot::channel();
+        self.command_tx
+            .send(LinkSessionCommand::SendPacketWithReceipt { payload, result_tx })
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?;
+        result_rx
+            .await
+            .map_err(|_| LinkSessionError::SessionClosed)?
+    }
+
     /// Send a request and wait for its response. A packed request above the
     /// Link MDU uses a Resource; matching response Resources are accepted
     /// internally without an application Resource offer.
@@ -1797,6 +1928,24 @@ async fn run_session_actor(
                             break LinkSessionCloseReason::TransportUnavailable;
                         }
                     }
+                    Some(LinkSessionCommand::SendPacketWithReceipt { payload, result_tx }) => {
+                        let result = send_application_packet(
+                            &transport_tx,
+                            attached_interface,
+                            &mut link,
+                            &mut state.packets,
+                            payload,
+                        ).await.map(|receipt| {
+                            let (conclusion_tx, conclusion_rx) = oneshot::channel();
+                            let deadline = state.packets.track(&receipt.packet_hash, conclusion_tx);
+                            PacketDeliveryReceipt::new(receipt.link_id, receipt.packet_hash, deadline, conclusion_rx)
+                        });
+                        let transport_failed = matches!(result, Err(LinkSessionError::TransportUnavailable));
+                        let _ = result_tx.send(result);
+                        if transport_failed {
+                            break LinkSessionCloseReason::TransportUnavailable;
+                        }
+                    }
                     Some(LinkSessionCommand::SendPacketWithoutReceipt { payload, result_tx }) => {
                         let result = send_unreceipted_packet(&transport_tx, &mut link, payload).await;
                         let transport_failed = matches!(result, Err(LinkSessionError::TransportUnavailable));
@@ -1984,6 +2133,7 @@ async fn run_session_actor(
                 }
             }
             _ = ticker.tick() => {
+                state.packets.poll(Instant::now());
                 state.channel.update_rtt(link.rtt_secs());
                 if let Err(error) = resend_timed_out_channel_messages(
                     &transport_tx,
@@ -6175,6 +6325,112 @@ mod tests {
         proofs.insert(hash(1), ms(0), Duration::from_secs(6));
         proofs.insert(hash(2), ms(1_500), timeout);
         assert!(proofs.remove(&hash(1), ms(1_600)));
+    }
+
+    #[test]
+    fn tracked_receipts_conclude_as_python_packet_receipts() {
+        let start = Instant::now();
+        let timeout = Duration::from_millis(30);
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let hash = |n: u32| {
+            let mut h = [0u8; 32];
+            h[..4].copy_from_slice(&n.to_be_bytes());
+            h
+        };
+        let tracked = |proofs: &mut PendingProofs, n: u32, at: Instant| {
+            proofs.insert(hash(n), at, timeout);
+            let (tx, rx) = oneshot::channel();
+            assert_eq!(proofs.track(&hash(n), tx), Some(at + timeout));
+            rx
+        };
+
+        let mut proofs = PendingProofs::default();
+        let mut delivered = tracked(&mut proofs, 1, ms(0));
+        let mut timed_out = tracked(&mut proofs, 2, ms(0));
+        assert!(proofs.remove(&hash(1), ms(20)));
+        assert_eq!(
+            delivered.try_recv(),
+            Ok(PacketDeliveryOutcome::Delivered {
+                rtt: Duration::from_millis(20)
+            })
+        );
+        // The periodic check concludes a receipt with no traffic at all.
+        assert!(timed_out.try_recv().is_err());
+        proofs.poll(ms(1_100));
+        assert_eq!(timed_out.try_recv(), Ok(PacketDeliveryOutcome::TimedOut));
+
+        let mut proofs = PendingProofs::default();
+        let mut culled = tracked(&mut proofs, 0, ms(0));
+        for n in 1..=MAX_PENDING_PROOFS as u32 {
+            proofs.insert(hash(n), ms(0), timeout);
+        }
+        assert_eq!(culled.try_recv(), Ok(PacketDeliveryOutcome::Culled));
+        assert_eq!(proofs.track(&hash(0), oneshot::channel().0), None);
+    }
+
+    #[tokio::test]
+    async fn a_receipted_packet_is_delivered_by_its_proof_or_times_out() {
+        let mut established = established_session(ProofStrategy::ProveNone);
+        let handle = established.session.handle.clone();
+        let receipt = handle
+            .send_packet_with_receipt(b"proved".to_vec())
+            .await
+            .unwrap();
+        let (_, _, raw) = next_link_packet(
+            &mut established.transport_rx,
+            rns_wire::context::PacketContext::None,
+        )
+        .await;
+        let packet_hash = rns_wire::hash::packet_hash(&raw, rns_wire::flags::HeaderType::Header1);
+        assert_eq!(receipt.packet_hash(), packet_hash);
+        let proof = established
+            .responder
+            .prove_packet_with_local_signer(&packet_hash)
+            .unwrap();
+        established
+            .delivery_tx
+            .send(DestinationEvent::InboundPacket {
+                raw: build_proof_packet(
+                    established.responder.link_id,
+                    rns_wire::context::PacketContext::None,
+                    &proof,
+                ),
+                interface_owner: None,
+                interface_id: 1,
+                metrics: PacketMetrics::default(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), receipt.concluded())
+                .await
+                .unwrap(),
+            PacketDeliveryOutcome::Delivered { .. }
+        ));
+
+        let unproved = handle
+            .send_packet_with_receipt(b"unproved".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), unproved.concluded())
+                .await
+                .unwrap(),
+            PacketDeliveryOutcome::TimedOut
+        );
+
+        // After the Link ends no proof can come: the receipt times out at its deadline.
+        let orphaned = handle
+            .send_packet_with_receipt(b"orphaned".to_vec())
+            .await
+            .unwrap();
+        handle.close().await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), orphaned.concluded())
+                .await
+                .unwrap(),
+            PacketDeliveryOutcome::TimedOut
+        );
     }
 
     #[tokio::test]
