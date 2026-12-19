@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::link_handle::LinkHandle;
 use crate::link_manager::{
     ChannelSendError, ChannelSendReceipt, DeferredAdmission, DeferredRequestResponder,
     DestinationAnnounceOptions, DestinationControlError, DestinationRequest, LinkChannelMessage,
@@ -210,6 +211,12 @@ impl DestinationHandle {
 
     pub(crate) fn command_tx(&self) -> &mpsc::Sender<LinkManagerCommand> {
         &self.command_tx
+    }
+
+    /// One of this destination's responder Links, as the `RNS.Link` Python
+    /// hands its callbacks.
+    pub fn link(&self, link_id: [u8; 16]) -> LinkHandle {
+        LinkHandle::responder(self.command_tx.clone(), link_id)
     }
 
     pub async fn announce(
@@ -845,6 +852,31 @@ mod tests {
         )
         .await
         .expect("valid policy options must register");
+        registration.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_destination_hands_out_its_responder_links() {
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
+        let (transport_tx, _transport_rx) = mpsc::channel(16);
+        let registration = RegisteredDestination::register(
+            transport_tx,
+            Identity::new(),
+            "example.runtime.links",
+            DestinationRuntimeOptions::default(),
+        )
+        .await
+        .unwrap();
+        let link = registration.handle.link([0x42; 16]);
+        assert_eq!(link.link_id(), [0x42; 16]);
+        assert!(!link.is_initiator());
+        // The manager answers for the Link, which it does not hold.
+        assert!(matches!(
+            link.no_data_for().await,
+            Err(crate::link_handle::LinkHandleError::Responder(
+                LinkSendError::LinkNotFound
+            ))
+        ));
         registration.close().await.unwrap();
     }
 
