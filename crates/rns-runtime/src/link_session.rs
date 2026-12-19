@@ -331,21 +331,20 @@ impl PendingProofs {
         self.expire(now);
     }
 
+    /// Every receipt against its own timeout, as `Transport.jobs` checks them:
+    /// one table can hold receipts of Links with different timeouts.
     fn expire(&mut self, now: Instant) {
-        while let Some(hash) = self.order.front() {
-            match self.sent_at.get(hash) {
-                None => {
-                    self.order.pop_front();
+        let sent_at = &mut self.sent_at;
+        self.order.retain(|hash| match sent_at.get(hash) {
+            None => false,
+            Some(pending) if now.saturating_duration_since(pending.sent) > pending.timeout => {
+                if let Some(pending) = sent_at.remove(hash) {
+                    pending.conclude(PacketDeliveryOutcome::TimedOut);
                 }
-                Some(pending) if now.saturating_duration_since(pending.sent) > pending.timeout => {
-                    if let Some(pending) = self.sent_at.remove(hash) {
-                        pending.conclude(PacketDeliveryOutcome::TimedOut);
-                    }
-                    self.order.pop_front();
-                }
-                Some(_) => break,
+                false
             }
-        }
+            Some(_) => true,
+        });
     }
 
     fn cull_oldest(&mut self) {
@@ -6351,6 +6350,28 @@ mod tests {
         }
         assert!(proofs.len() <= MAX_PENDING_PROOFS);
         assert!(proofs.order.len() <= 4 * MAX_PENDING_PROOFS + 1);
+    }
+
+    /// A manager's table holds receipts of many Links: a slow Link's receipt
+    /// sent first does not hold back a fast Link's timeout.
+    #[test]
+    fn each_receipt_times_out_on_its_own_deadline() {
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let mut proofs = PendingProofs::default();
+        proofs.insert([1; 32], ms(0), Duration::from_secs(60));
+        proofs.insert([2; 32], ms(0), Duration::from_millis(30));
+        let (tx, mut fast) = oneshot::channel();
+        proofs.track(&[2; 32], tx);
+        proofs.poll(ms(1_100));
+        assert!(matches!(
+            fast.try_recv(),
+            Ok(PacketDeliveryOutcome::TimedOut)
+        ));
+        assert!(
+            proofs.remove(&[1; 32], ms(1_200)),
+            "slow receipt still pending"
+        );
     }
 
     /// Python culls timed-out receipts once a second (`Transport.jobs`,
