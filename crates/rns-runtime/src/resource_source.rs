@@ -27,6 +27,9 @@ impl<T> ResourceSource for T where T: Read + Seek + Send {}
 pub struct ResourceOptions {
     pub auto_compress: bool,
     pub metadata: Option<Vec<u8>>,
+    /// Python `Resource(..., app_flag=True)`: set the application flag in
+    /// every segment's advertisement, as LXMF marks propagation deposits.
+    pub app_flag: bool,
 }
 
 /// Compression policy for request and response Resources, as Resource's
@@ -175,8 +178,8 @@ impl PreparedResourceSource {
         Self::prepare_with_purpose(
             source,
             ResourceOptions {
-                auto_compress: false,
                 metadata,
+                ..ResourceOptions::default()
             },
             Some(auto_compress),
             ResourcePurpose::Response(request_id),
@@ -317,6 +320,7 @@ impl PreparedResourceSource {
                 )?;
                 let mut resource = resource;
                 purpose.apply(&mut resource);
+                resource.flags.app_flag = options.app_flag;
                 let logical_hash = resource.resource_hash;
                 Ok(Some(PreparedResourceSegment {
                     transfer: OutboundTransfer::from_prebuilt(resource, rtt),
@@ -374,6 +378,7 @@ impl PreparedResourceSource {
                     Some(&encrypt),
                 )?;
                 purpose.apply(&mut resource);
+                resource.flags.app_flag = options.app_flag;
                 resource.flags.split = true;
                 // Later segments advertise the metadata flag without carrying metadata.
                 resource.flags.has_metadata |= *metadata_wire_size > 0;
@@ -418,6 +423,7 @@ mod tests {
     use rns_crypto::x25519::X25519PrivateKey;
     use rns_link::constants::MODE_AES256_CBC;
     use rns_link::key_derivation::LinkKeys;
+    use rns_protocol::resource::TransferAction;
 
     use super::*;
 
@@ -531,6 +537,43 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn app_flag_marks_every_segment_advertisement() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
+        let keys = test_keys();
+        for (data_size, segments) in [(64, 1), (MAX_EFFICIENT_SIZE + 17, 2)] {
+            for app_flag in [false, true] {
+                let mut prepared = PreparedResourceSource::prepare(
+                    Cursor::new(vec![0x3C; data_size]),
+                    ResourceOptions {
+                        app_flag,
+                        ..ResourceOptions::default()
+                    },
+                )
+                .unwrap();
+                for _ in 0..segments {
+                    let mut segment = prepared
+                        .next_segment(
+                            &keys,
+                            Duration::from_millis(100),
+                            rns_protocol::resource::SDU,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    let TransferAction::SendAdvertisement(advertisement) = segment.transfer.tick()
+                    else {
+                        panic!("expected an advertisement");
+                    };
+                    let advertisement =
+                        rns_protocol::resource_adv::ResourceAdvertisement::unpack(&advertisement)
+                            .unwrap();
+                    assert_eq!(advertisement.flags.app_flag, app_flag);
+                    assert_eq!(advertisement.flags.to_byte() & 0x40 != 0, app_flag);
+                }
+            }
+        }
     }
 
     #[test]

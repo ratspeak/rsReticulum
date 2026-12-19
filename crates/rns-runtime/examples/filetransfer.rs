@@ -115,8 +115,8 @@ async fn client(args: ExampleArgs) -> ExampleResult {
         .send_resource(
             input,
             ResourceOptions {
-                auto_compress: false,
                 metadata: Some(file_name),
+                ..ResourceOptions::default()
             },
         )
         .await?;

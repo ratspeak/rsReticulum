@@ -70,7 +70,7 @@ async fn client(args: ExampleArgs) -> ExampleResult {
             message.as_bytes().to_vec(),
             ResourceOptions {
                 auto_compress: true,
-                metadata: None,
+                ..ResourceOptions::default()
             },
         )
         .await?;

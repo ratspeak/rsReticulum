@@ -7116,6 +7116,7 @@ impl LinkManager {
             let options = ResourceOptions {
                 auto_compress,
                 metadata,
+                ..ResourceOptions::default()
             };
             sent &= self.start_streamed_resource(link_id, request_id, lease, move || {
                 PreparedResourceSource::prepare(source, options)

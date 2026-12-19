@@ -822,6 +822,7 @@ pub async fn rncp_send_file(request: RncpSendRequest<'_>) -> Result<RncpOutcome,
     let options = ResourceOptions {
         auto_compress,
         metadata: Some(pack_metadata(file_name)),
+        ..ResourceOptions::default()
     };
     let prepared = interruptible(shutdown, async move {
         tokio::task::spawn_blocking(move || PreparedResourceSource::prepare(source, options))
