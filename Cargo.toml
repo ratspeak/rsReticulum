@@ -88,7 +88,7 @@ proptest = "1"
 rns-crypto = { path = "crates/rns-crypto", version = "~1.6.0", default-features = false }
 rns-wire = { path = "crates/rns-wire", version = "~1.6.0", default-features = false }
 rns-identity = { path = "crates/rns-identity", version = "~1.6.0" }
-rns-transport = { path = "crates/rns-transport", version = "~1.6.0" }
+rns-transport = { path = "crates/rns-transport", version = "~1.6.0", default-features = false }
 rns-link = { path = "crates/rns-link", version = "~1.6.0" }
 rns-protocol = { path = "crates/rns-protocol", version = "~1.6.0" }
 rns-interface = { path = "crates/rns-interface", version = "~1.6.0" }

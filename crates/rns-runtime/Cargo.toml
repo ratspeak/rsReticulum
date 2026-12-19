@@ -8,7 +8,9 @@ rust-version.workspace = true
 license-file.workspace = true
 
 [features]
-default = []
+default = ["sqlite-store"]
+# SQLite-backed transport stores (rns-transport `sqlite-store`).
+sqlite-store = ["rns-transport/sqlite-store"]
 serial = ["rns-interface/serial"]
 rnode-tcp = ["rns-interface/rnode-tcp"]
 ble = ["rns-interface/ble"]

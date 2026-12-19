@@ -290,7 +290,7 @@
           "target": null,
           "requirement": "~1.6.0",
           "optional": false,
-          "defaultFeatures": true,
+          "defaultFeatures": false,
           "features": [],
           "sourceKind": "path"
         },
@@ -684,7 +684,7 @@
           "target": null,
           "requirement": "~1.6.0",
           "optional": false,
-          "defaultFeatures": true,
+          "defaultFeatures": false,
           "features": [],
           "sourceKind": "path"
         },
@@ -1454,12 +1454,17 @@
         "ble": [
           "rns-interface/ble"
         ],
-        "default": [],
+        "default": [
+          "sqlite-store"
+        ],
         "rnode-tcp": [
           "rns-interface/rnode-tcp"
         ],
         "serial": [
           "rns-interface/serial"
+        ],
+        "sqlite-store": [
+          "rns-transport/sqlite-store"
         ]
       },
       "targets": [
@@ -1621,7 +1626,7 @@
           "target": null,
           "requirement": "~1.6.0",
           "optional": false,
-          "defaultFeatures": true,
+          "defaultFeatures": false,
           "features": [],
           "sourceKind": "path"
         },
@@ -1922,7 +1927,7 @@
           "target": null,
           "requirement": "~1.6.0",
           "optional": false,
-          "defaultFeatures": true,
+          "defaultFeatures": false,
           "features": [],
           "sourceKind": "path"
         },
