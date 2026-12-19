@@ -328,6 +328,8 @@ pub struct LinkSessionResourceReceipt {
     pub last_segment_hash: [u8; 32],
     pub data_size: usize,
     pub total_segments: usize,
+    /// Python `get_transfer_size`: bytes sent on the wire, summed over segments.
+    pub transfer_size: usize,
 }
 
 /// App-facing lifecycle handle for an outbound Link Resource.
@@ -876,6 +878,8 @@ struct SessionOutboundResource {
     data_size: usize,
     completed_bytes: usize,
     segment_data_size: usize,
+    /// Wire bytes of the segments proved so far.
+    transfer_size: usize,
     reported_bytes: usize,
     reported_progress: f64,
     lifecycle_started: bool,
@@ -2354,6 +2358,7 @@ impl SessionOutboundResource {
             data_size: segment.data_size,
             completed_bytes: 0,
             segment_data_size: segment.segment_data_size,
+            transfer_size: 0,
             reported_bytes: 0,
             reported_progress: 0.0,
             lifecycle_started: false,
@@ -2384,6 +2389,9 @@ impl SessionOutboundResource {
             .completed_bytes
             .saturating_add(self.segment_data_size)
             .min(self.data_size);
+        self.transfer_size = self
+            .transfer_size
+            .saturating_add(self.transfer.resource.total_size);
         let progress = if self.data_size == 0 {
             1.0
         } else {
@@ -2854,6 +2862,7 @@ async fn handle_outbound_resource_proof(
                 last_segment_hash: outbound.transfer.resource.resource_hash,
                 data_size: outbound.data_size,
                 total_segments: outbound.total_segments,
+                transfer_size: outbound.transfer_size,
             };
             conclude_outbound_resource(outbound, event_tx, Ok(receipt));
             activate_next_queued(transport_tx, attached_interface, link, resources, event_tx).await
@@ -5523,6 +5532,7 @@ mod tests {
         let (conclusion_tx, _conclusion_rx) = oneshot::channel();
         let mut outbound = SessionOutboundResource::new(source, first, progress_tx, conclusion_tx);
 
+        let first_wire = outbound.transfer.resource.total_size;
         let (completed, progress) = outbound.mark_current_segment_complete();
         assert_eq!(completed, rns_protocol::resource::MAX_EFFICIENT_SIZE);
         assert!(progress > 0.0 && progress < 1.0);
@@ -5530,6 +5540,23 @@ mod tests {
             progress,
             rns_protocol::resource::MAX_EFFICIENT_SIZE as f64 / data_size as f64
         );
+        assert_eq!(outbound.transfer_size, first_wire);
+
+        // Resource.get_transfer_size: the wire bytes, here summed over both segments.
+        let second = outbound
+            .source
+            .next_segment(
+                &initiator.session_keys().unwrap(),
+                Duration::from_millis(100),
+                initiator.resource_sdu(),
+            )
+            .unwrap()
+            .unwrap();
+        outbound.replace_segment(second);
+        let second_wire = outbound.transfer.resource.total_size;
+        assert!(second_wire > 17, "encrypted and padded: {second_wire}");
+        outbound.mark_current_segment_complete();
+        assert_eq!(outbound.transfer_size, first_wire + second_wire);
     }
 
     #[tokio::test]
