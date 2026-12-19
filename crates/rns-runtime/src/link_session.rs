@@ -5664,6 +5664,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_handle_drives_an_initiator_session() {
+        let mut established = established_session(ProofStrategy::ProveNone);
+        let link = crate::link_handle::LinkHandle::from(established.session.handle.clone());
+        assert!(link.is_initiator());
+        assert_eq!(link.link_id(), established.responder.link_id);
+
+        let receipt = link.send_packet(b"direct".to_vec()).await.unwrap();
+        let proof = established
+            .responder
+            .prove_packet_with_local_signer(&receipt.packet_hash())
+            .unwrap();
+        established
+            .delivery_tx
+            .send(DestinationEvent::InboundPacket {
+                raw: build_proof_packet(
+                    established.responder.link_id,
+                    rns_wire::context::PacketContext::None,
+                    &proof,
+                ),
+                interface_owner: None,
+                interface_id: 1,
+                metrics: PacketMetrics::default(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), receipt.concluded())
+                .await
+                .unwrap(),
+            PacketDeliveryOutcome::Delivered { .. }
+        ));
+
+        let identity = Identity::new();
+        link.identify(&identity).await.unwrap();
+        let (_, body, _) = next_link_packet(
+            &mut established.transport_rx,
+            rns_wire::context::PacketContext::LinkIdentify,
+        )
+        .await;
+        assert_eq!(
+            established.responder.handle_identification(&body).unwrap(),
+            identity.get_public_key()
+        );
+        assert!(link.no_data_for().await.unwrap() < Duration::from_secs(5));
+
+        let resource = link
+            .send_resource(
+                b"propagated".to_vec(),
+                ResourceOptions {
+                    app_flag: true,
+                    ..ResourceOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resource.link_id(), established.responder.link_id);
+        let (_, body, _) = next_link_packet(
+            &mut established.transport_rx,
+            rns_wire::context::PacketContext::ResourceAdv,
+        )
+        .await;
+        let advertisement =
+            ResourceAdvertisement::unpack(&established.responder.decrypt(&body).unwrap()).unwrap();
+        assert!(advertisement.flags.app_flag);
+        assert_eq!(resource_logical_id(&advertisement), resource.resource_id());
+
+        link.close().await;
+        assert!(matches!(
+            resource.concluded().await,
+            Err(LinkSessionResourceError::SessionClosed)
+        ));
+    }
+
+    #[tokio::test]
     async fn identify_needs_an_active_link_as_python_does() {
         let destination_hash = [0xC8; 16];
         let server_signing = Ed25519PrivateKey::generate();

@@ -28,7 +28,11 @@ use crate::resource_source::{
 use crate::resource_spool::ResourceSpool;
 use bytes::Bytes;
 use rns_identity::destination::ProofStrategy;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::link_session::{
+    LinkSessionResourceError, LinkSessionResourceReceipt, PacketDeliveryOutcome,
+};
 
 use rns_crypto::ed25519::Ed25519PrivateKey;
 use rns_crypto::sha::truncated_hash;
@@ -648,6 +652,31 @@ pub enum LinkManagerCommand {
         auto_compress: bool,
         result_tx: Option<oneshot::Sender<Result<LinkPayloadSendReceipt, LinkSendError>>>,
     },
+    /// Python `Packet(link, data).send()` with its receipt: `outcome`
+    /// gets the delivery, as [`crate::link_session::PacketDeliveryReceipt`]
+    /// reports it, once the proof arrives or the Link's proof timeout passes.
+    SendLinkPacketWithReceipt {
+        link_id: [u8; 16],
+        payload: Vec<u8>,
+        outcome: oneshot::Sender<PacketDeliveryOutcome>,
+        result_tx: oneshot::Sender<Result<LinkPacketSendReceipt, LinkSendError>>,
+    },
+    /// Python `RNS.Resource(data, link, ...)` with its callback: `conclusion`
+    /// gets the Resource's end and `progress` its progress in `[0.0, 1.0]`.
+    /// `options` carries compression, metadata and the application flag.
+    SendLinkResourceWithReceipt {
+        link_id: [u8; 16],
+        payload: Vec<u8>,
+        options: ResourceOptions,
+        progress: watch::Sender<f64>,
+        conclusion: oneshot::Sender<Result<LinkSessionResourceReceipt, LinkSessionResourceError>>,
+        result_tx: oneshot::Sender<Result<LinkResourceSendReceipt, LinkSendError>>,
+    },
+    /// Python `link.no_data_for()`, `None` for an unknown Link.
+    LinkNoDataFor {
+        link_id: [u8; 16],
+        result_tx: oneshot::Sender<Option<std::time::Duration>>,
+    },
     CancelLinkResource {
         link_id: [u8; 16],
         resource_id: [u8; 32],
@@ -1015,9 +1044,124 @@ struct ResourceTransferStart {
     data: Vec<u8>,
     metadata: Option<Vec<u8>>,
     auto_compress: bool,
+    app_flag: bool,
     request_id: Option<Vec<u8>>,
     is_response: bool,
     allow_handshake: bool,
+}
+
+/// An outbound Resource sent with its own conclusion, as the callback of a
+/// Python `RNS.Resource`.
+struct TrackedOutboundResource {
+    data_size: usize,
+    total_segments: usize,
+    transfer_size: usize,
+    last_segment_hash: [u8; 32],
+    progress: watch::Sender<f64>,
+    conclusion: oneshot::Sender<Result<LinkSessionResourceReceipt, LinkSessionResourceError>>,
+}
+
+type TrackedOutboundResources = HashMap<([u8; 16], [u8; 32]), TrackedOutboundResource>;
+
+/// Every Resource lifecycle event passes here, so tracked Resources conclude
+/// with the event that concludes them.
+#[derive(Default)]
+struct ResourceEvents {
+    tx: Option<mpsc::Sender<LinkResourceEvent>>,
+    tracked: std::sync::Mutex<TrackedOutboundResources>,
+}
+
+impl ResourceEvents {
+    fn tracked(&self) -> std::sync::MutexGuard<'_, TrackedOutboundResources> {
+        self.tracked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn track(&self, link_id: [u8; 16], resource_id: [u8; 32], tracked: TrackedOutboundResource) {
+        self.tracked().insert((link_id, resource_id), tracked);
+    }
+
+    fn segment_proved(
+        &self,
+        link_id: [u8; 16],
+        resource_id: [u8; 32],
+        segment_hash: [u8; 32],
+        transfer_size: usize,
+    ) {
+        if let Some(tracked) = self.tracked().get_mut(&(link_id, resource_id)) {
+            tracked.transfer_size = tracked.transfer_size.saturating_add(transfer_size);
+            tracked.last_segment_hash = segment_hash;
+        }
+    }
+
+    fn observe(&self, event: &LinkResourceEvent) {
+        match event {
+            LinkResourceEvent::Progress {
+                link_id,
+                resource_id,
+                direction: LinkResourceDirection::Outbound,
+                transferred,
+                total,
+            } => {
+                if let Some(tracked) = self.tracked().get(&(*link_id, *resource_id)) {
+                    let progress = if *total == 0 {
+                        1.0
+                    } else {
+                        (*transferred as f64 / *total as f64).clamp(0.0, 1.0)
+                    };
+                    tracked.progress.send_replace(progress);
+                }
+            }
+            LinkResourceEvent::Concluded {
+                link_id,
+                resource_id,
+                direction: LinkResourceDirection::Outbound,
+                conclusion,
+            } => {
+                let Some(tracked) = self.tracked().remove(&(*link_id, *resource_id)) else {
+                    return;
+                };
+                let result = match conclusion {
+                    LinkResourceConclusion::Complete => {
+                        tracked.progress.send_replace(1.0);
+                        Ok(LinkSessionResourceReceipt {
+                            link_id: *link_id,
+                            resource_id: *resource_id,
+                            last_segment_hash: tracked.last_segment_hash,
+                            data_size: tracked.data_size,
+                            total_segments: tracked.total_segments,
+                            transfer_size: tracked.transfer_size,
+                        })
+                    }
+                    LinkResourceConclusion::Cancelled => Err(LinkSessionResourceError::Cancelled),
+                    LinkResourceConclusion::Rejected => Err(LinkSessionResourceError::Rejected),
+                    LinkResourceConclusion::Failed(reason) => {
+                        Err(LinkSessionResourceError::Failed(reason.clone()))
+                    }
+                };
+                let _ = tracked.conclusion.send(result);
+            }
+            _ => {}
+        }
+    }
+
+    /// A closed Link concludes whatever it still carried.
+    fn link_closed(&self, link_id: [u8; 16], reason: &str) {
+        let mut tracked = self.tracked();
+        let closed: Vec<_> = tracked
+            .keys()
+            .filter(|(owner, _)| *owner == link_id)
+            .copied()
+            .collect();
+        for key in closed {
+            if let Some(resource) = tracked.remove(&key) {
+                let _ = resource
+                    .conclusion
+                    .send(Err(LinkSessionResourceError::Failed(reason.to_string())));
+            }
+        }
+    }
 }
 
 struct ParkedAnnounce {
@@ -1136,8 +1280,11 @@ pub struct LinkManager {
     /// Unbounded because a validated terminal event must not be discarded after
     /// the network has already acknowledged delivery.
     destination_delivery_proof_tx: Option<mpsc::UnboundedSender<DestinationDeliveryProof>>,
-    /// Unified inbound/outbound Resource lifecycle.
-    resource_event_tx: Option<mpsc::Sender<LinkResourceEvent>>,
+    /// Unified inbound/outbound Resource lifecycle, and the receipts of
+    /// Resources sent with their own conclusion.
+    resource_events: ResourceEvents,
+    /// Receipts of packets sent with their own conclusion (Transport.receipts).
+    packet_receipts: crate::link_session::PendingProofs,
     /// Ordered non-progress accounting stream for owners that cannot tolerate
     /// capacity loss.
     accounting_event_tx: Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
@@ -1251,7 +1398,8 @@ impl LinkManager {
             outbound_resource_proof_tx: None,
             pending_legacy_terminal_events: VecDeque::new(),
             destination_delivery_proof_tx: None,
-            resource_event_tx: None,
+            resource_events: ResourceEvents::default(),
+            packet_receipts: crate::link_session::PendingProofs::default(),
             accounting_event_tx: None,
             outbound_resource_waits: HashMap::new(),
             channel_message_tx: None,
@@ -1360,7 +1508,8 @@ impl LinkManager {
             outbound_resource_proof_tx: None,
             pending_legacy_terminal_events: VecDeque::new(),
             destination_delivery_proof_tx: None,
-            resource_event_tx: None,
+            resource_events: ResourceEvents::default(),
+            packet_receipts: crate::link_session::PendingProofs::default(),
             accounting_event_tx: None,
             outbound_resource_waits: HashMap::new(),
             channel_message_tx: None,
@@ -1521,6 +1670,7 @@ impl LinkManager {
     /// Manual event loops should call this regularly (the built-in loops target
     /// one second); a blocked callback delays timer work.
     pub fn tick(&mut self) {
+        self.packet_receipts.poll(std::time::Instant::now());
         self.activate_queued_outbound_resources();
         self.poll_link_endpoints();
         self.flush_pending_link_control();
@@ -2672,6 +2822,59 @@ impl LinkManager {
                 if let Some(tx) = result_tx {
                     self.publish_link_payload_receipt(tx, result);
                 }
+                true
+            }
+            LinkManagerCommand::SendLinkPacketWithReceipt {
+                link_id,
+                payload,
+                outcome,
+                result_tx,
+            } => {
+                if result_tx.is_closed() {
+                    return true;
+                }
+                let result = self.send_link_packet(&link_id, &payload);
+                if let Ok(receipt) = &result
+                    && let Some(active) = self.active_links.get(&link_id)
+                {
+                    let now = std::time::Instant::now();
+                    self.packet_receipts.insert(
+                        receipt.packet_hash,
+                        now,
+                        active.link.packet_proof_timeout(),
+                    );
+                    self.packet_receipts.track(&receipt.packet_hash, outcome);
+                }
+                if let Err(Ok(receipt)) = result_tx.send(result) {
+                    self.cancel_unadmitted_packet(&receipt);
+                }
+                true
+            }
+            LinkManagerCommand::SendLinkResourceWithReceipt {
+                link_id,
+                payload,
+                options,
+                progress,
+                conclusion,
+                result_tx,
+            } => {
+                let result = self
+                    .send_tracked_link_resource(&link_id, payload, options, progress, conclusion);
+                if let Err(Ok(receipt)) = result_tx.send(result) {
+                    self.cancel_link_resource(
+                        &receipt.link_id,
+                        &receipt.resource_hash,
+                        LinkResourceDirection::Outbound,
+                    );
+                }
+                true
+            }
+            LinkManagerCommand::LinkNoDataFor { link_id, result_tx } => {
+                let _ = result_tx.send(
+                    self.active_links
+                        .get(&link_id)
+                        .map(|active| active.link.no_data_for()),
+                );
                 true
             }
             LinkManagerCommand::CancelLinkResource {
@@ -4215,7 +4418,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     resource_id,
@@ -4257,7 +4460,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     old_resource_id,
@@ -4289,7 +4492,7 @@ impl LinkManager {
                                         active,
                                         &mut self.active_inbound_lifecycles,
                                         &mut self.pending_inbound_request_resources,
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         link_id,
                                         resource_id,
@@ -4307,7 +4510,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     resource_id,
@@ -4333,7 +4536,7 @@ impl LinkManager {
                                         active,
                                         &mut self.active_inbound_lifecycles,
                                         &mut self.pending_inbound_request_resources,
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         link_id,
                                         resource_id,
@@ -4361,7 +4564,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     resource_id,
@@ -4389,7 +4592,7 @@ impl LinkManager {
                                         active,
                                         &mut self.active_inbound_lifecycles,
                                         &mut self.pending_inbound_request_resources,
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         link_id,
                                         resource_id,
@@ -4437,7 +4640,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     resource_id,
@@ -4495,7 +4698,7 @@ impl LinkManager {
                                         active,
                                         &mut self.active_inbound_lifecycles,
                                         &mut self.pending_inbound_request_resources,
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         link_id,
                                         resource_id,
@@ -4558,7 +4761,7 @@ impl LinkManager {
                                                     active,
                                                     &mut self.active_inbound_lifecycles,
                                                     &mut self.pending_inbound_request_resources,
-                                                    &self.resource_event_tx,
+                                                    &self.resource_events,
                                                     &self.accounting_event_tx,
                                                     link_id,
                                                     resource_id,
@@ -4588,7 +4791,7 @@ impl LinkManager {
                                     self.pending_inbound_request_resources.insert(lifecycle_key);
                                 }
                                 Self::emit_resource_event(
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     LinkResourceEvent::Started {
                                         link_id,
@@ -4616,7 +4819,7 @@ impl LinkManager {
                                     active,
                                     &mut self.active_inbound_lifecycles,
                                     &mut self.pending_inbound_request_resources,
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     link_id,
                                     resource_id,
@@ -4722,7 +4925,7 @@ impl LinkManager {
 
                         if let Some(resource_hash) = progressed_rh {
                             Self::emit_inbound_resource_progress(
-                                &self.resource_event_tx,
+                                &self.resource_events,
                                 &self.accounting_event_tx,
                                 active,
                                 link_id,
@@ -4818,7 +5021,7 @@ impl LinkManager {
                                             active,
                                             &mut self.active_inbound_lifecycles,
                                             &mut self.pending_inbound_request_resources,
-                                            &self.resource_event_tx,
+                                            &self.resource_events,
                                             &self.accounting_event_tx,
                                             link_id,
                                             resource_id,
@@ -4845,7 +5048,7 @@ impl LinkManager {
                                                         active,
                                                         &mut self.active_inbound_lifecycles,
                                                         &mut self.pending_inbound_request_resources,
-                                                        &self.resource_event_tx,
+                                                        &self.resource_events,
                                                         &self.accounting_event_tx,
                                                         link_id,
                                                         resource_id,
@@ -4880,7 +5083,7 @@ impl LinkManager {
                                             active,
                                             &mut self.active_inbound_lifecycles,
                                             &mut self.pending_inbound_request_resources,
-                                            &self.resource_event_tx,
+                                            &self.resource_events,
                                             &self.accounting_event_tx,
                                             link_id,
                                             resource_id,
@@ -4978,7 +5181,7 @@ impl LinkManager {
                                                         );
                                                     }
                                                     Self::emit_resource_event(
-                                                        &self.resource_event_tx,
+                                                        &self.resource_events,
                                                         &self.accounting_event_tx,
                                                         LinkResourceEvent::Concluded {
                                                             link_id,
@@ -5024,7 +5227,7 @@ impl LinkManager {
                                                     active,
                                                     &mut self.active_inbound_lifecycles,
                                                     &mut self.pending_inbound_request_resources,
-                                                    &self.resource_event_tx,
+                                                    &self.resource_events,
                                                     &self.accounting_event_tx,
                                                     link_id,
                                                     route.original_hash,
@@ -5084,7 +5287,7 @@ impl LinkManager {
                                                 );
                                             }
                                             Self::emit_resource_event(
-                                                &self.resource_event_tx,
+                                                &self.resource_events,
                                                 &self.accounting_event_tx,
                                                 LinkResourceEvent::Concluded {
                                                     link_id,
@@ -5121,7 +5324,7 @@ impl LinkManager {
                                         active,
                                         &mut self.active_inbound_lifecycles,
                                         &mut self.pending_inbound_request_resources,
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         link_id,
                                         resource_id,
@@ -5207,7 +5410,7 @@ impl LinkManager {
                             }
                             if progressed {
                                 Self::emit_outbound_resource_progress(
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     active,
                                     link_id,
@@ -5260,7 +5463,7 @@ impl LinkManager {
                                 active,
                                 &mut self.active_inbound_lifecycles,
                                 &mut self.pending_inbound_request_resources,
-                                &self.resource_event_tx,
+                                &self.resource_events,
                                 &self.accounting_event_tx,
                                 link_id,
                                 resource_id,
@@ -5297,7 +5500,7 @@ impl LinkManager {
                                 "RESOURCE_RCL — outbound transfer rejected"
                             );
                             Self::emit_resource_event(
-                                &self.resource_event_tx,
+                                &self.resource_events,
                                 &self.accounting_event_tx,
                                 LinkResourceEvent::Concluded {
                                     link_id,
@@ -5341,7 +5544,7 @@ impl LinkManager {
                                 active,
                                 &mut self.active_inbound_lifecycles,
                                 &mut self.pending_inbound_request_resources,
-                                &self.resource_event_tx,
+                                &self.resource_events,
                                 &self.accounting_event_tx,
                                 link_id,
                                 resource_id,
@@ -5370,7 +5573,14 @@ impl LinkManager {
                             .get_mut(&rh)
                             .is_some_and(|transfer| transfer.handle_proof(data));
                         if complete {
-                            active.outbound_resources.remove(&rh);
+                            if let Some(transfer) = active.outbound_resources.remove(&rh) {
+                                self.resource_events.segment_proved(
+                                    link_id,
+                                    queue_key.unwrap_or(rh),
+                                    rh,
+                                    transfer.resource.total_size,
+                                );
+                            }
                             let mut started_next_segment = false;
                             let mut next_segment_failed = false;
                             let completed_resource_hash = queue_key.unwrap_or(rh);
@@ -5445,7 +5655,7 @@ impl LinkManager {
                                     next_segment_failed = true;
                                     active.outbound_split_queues.remove(&key);
                                     Self::emit_resource_event(
-                                        &self.resource_event_tx,
+                                        &self.resource_events,
                                         &self.accounting_event_tx,
                                         LinkResourceEvent::Concluded {
                                             link_id,
@@ -5468,7 +5678,7 @@ impl LinkManager {
                                     }),
                                 );
                                 Self::emit_resource_event(
-                                    &self.resource_event_tx,
+                                    &self.resource_events,
                                     &self.accounting_event_tx,
                                     LinkResourceEvent::Concluded {
                                         link_id,
@@ -5664,7 +5874,7 @@ impl LinkManager {
                             active,
                             &mut self.active_inbound_lifecycles,
                             &mut self.pending_inbound_request_resources,
-                            &self.resource_event_tx,
+                            &self.resource_events,
                             &self.accounting_event_tx,
                             *link_id,
                             resource_id,
@@ -5713,7 +5923,7 @@ impl LinkManager {
                     active,
                     &mut self.active_inbound_lifecycles,
                     &mut self.pending_inbound_request_resources,
-                    &self.resource_event_tx,
+                    &self.resource_events,
                     &self.accounting_event_tx,
                     *link_id,
                     resource_id,
@@ -5772,7 +5982,7 @@ impl LinkManager {
                             active.outbound_split_queues.remove(&resource_id);
                             active.link.untrack_resource(&resource_hash);
                             Self::emit_resource_event(
-                                &self.resource_event_tx,
+                                &self.resource_events,
                                 &self.accounting_event_tx,
                                 LinkResourceEvent::Concluded {
                                     link_id: *link_id,
@@ -6040,7 +6250,7 @@ impl LinkManager {
                 &mut active,
                 &mut self.active_inbound_lifecycles,
                 &mut self.pending_inbound_request_resources,
-                &self.resource_event_tx,
+                &self.resource_events,
                 &self.accounting_event_tx,
                 link_id,
                 resource_id,
@@ -6049,7 +6259,7 @@ impl LinkManager {
         }
         for resource_id in outbound_resource_ids {
             Self::emit_resource_event(
-                &self.resource_event_tx,
+                &self.resource_events,
                 &self.accounting_event_tx,
                 LinkResourceEvent::Concluded {
                     link_id,
@@ -6059,6 +6269,7 @@ impl LinkManager {
                 },
             );
         }
+        self.resource_events.link_closed(link_id, &failure);
 
         // User callbacks run only after the lossless accounting boundary has
         // claimed every Resource, so a callback panic cannot orphan capacity.
@@ -6309,7 +6520,7 @@ impl LinkManager {
     }
 
     fn emit_resource_event(
-        resource_event_tx: &Option<mpsc::Sender<LinkResourceEvent>>,
+        resource_events: &ResourceEvents,
         accounting_event_tx: &Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
         event: LinkResourceEvent,
     ) {
@@ -6321,7 +6532,8 @@ impl LinkManager {
         {
             tracing::debug!("Link accounting event receiver is closed");
         }
-        if let Some(tx) = resource_event_tx {
+        resource_events.observe(&event);
+        if let Some(tx) = &resource_events.tx {
             let _ = tx.try_send(event);
         }
     }
@@ -6411,7 +6623,7 @@ impl LinkManager {
     }
 
     fn emit_inbound_resource_progress(
-        resource_event_tx: &Option<mpsc::Sender<LinkResourceEvent>>,
+        resource_events: &ResourceEvents,
         accounting_event_tx: &Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
         active: &ActiveLink,
         link_id: [u8; 16],
@@ -6427,7 +6639,7 @@ impl LinkManager {
             / total_segments.max(1) as f64)
             .clamp(0.0, 1.0);
         Self::emit_resource_event(
-            resource_event_tx,
+            resource_events,
             accounting_event_tx,
             LinkResourceEvent::Progress {
                 link_id,
@@ -6440,7 +6652,7 @@ impl LinkManager {
     }
 
     fn emit_outbound_resource_progress(
-        resource_event_tx: &Option<mpsc::Sender<LinkResourceEvent>>,
+        resource_events: &ResourceEvents,
         accounting_event_tx: &Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
         active: &ActiveLink,
         link_id: [u8; 16],
@@ -6456,7 +6668,7 @@ impl LinkManager {
             / total_segments.max(1) as f64)
             .clamp(0.0, 1.0);
         Self::emit_resource_event(
-            resource_event_tx,
+            resource_events,
             accounting_event_tx,
             LinkResourceEvent::Progress {
                 link_id,
@@ -6548,7 +6760,7 @@ impl LinkManager {
         active: &mut ActiveLink,
         active_inbound_lifecycles: &mut HashMap<([u8; 16], [u8; 32]), InboundResourceLifecycle>,
         pending_inbound_request_resources: &mut HashSet<([u8; 16], [u8; 32])>,
-        resource_event_tx: &Option<mpsc::Sender<LinkResourceEvent>>,
+        resource_events: &ResourceEvents,
         accounting_event_tx: &Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
         link_id: [u8; 16],
         resource_id: [u8; 32],
@@ -6566,7 +6778,7 @@ impl LinkManager {
             return false;
         }
         Self::emit_resource_event(
-            resource_event_tx,
+            resource_events,
             accounting_event_tx,
             LinkResourceEvent::Concluded {
                 link_id,
@@ -6586,7 +6798,7 @@ impl LinkManager {
         active: &mut ActiveLink,
         active_inbound_lifecycles: &mut HashMap<([u8; 16], [u8; 32]), InboundResourceLifecycle>,
         pending_inbound_request_resources: &mut HashSet<([u8; 16], [u8; 32])>,
-        resource_event_tx: &Option<mpsc::Sender<LinkResourceEvent>>,
+        resource_events: &ResourceEvents,
         accounting_event_tx: &Option<mpsc::UnboundedSender<LinkManagerAccountingEvent>>,
         link_id: [u8; 16],
         resource_id: [u8; 32],
@@ -6607,7 +6819,7 @@ impl LinkManager {
             active,
             active_inbound_lifecycles,
             pending_inbound_request_resources,
-            resource_event_tx,
+            resource_events,
             accounting_event_tx,
             link_id,
             resource_id,
@@ -6807,6 +7019,8 @@ impl LinkManager {
             );
         }
         if !matched_channel_sequence {
+            self.packet_receipts
+                .remove(&packet_hash, std::time::Instant::now());
             let proof = LinkPacketProof {
                 link_id,
                 packet_hash,
@@ -7274,7 +7488,7 @@ impl LinkManager {
             return warn("could not retain the Resource advertisement");
         }
         Self::emit_resource_event(
-            &self.resource_event_tx,
+            &self.resource_events,
             &self.accounting_event_tx,
             LinkResourceEvent::Started {
                 link_id,
@@ -7366,7 +7580,7 @@ impl LinkManager {
         if let Some(reason) = failure {
             active.outbound_split_queues.remove(&resource_id);
             Self::emit_resource_event(
-                &self.resource_event_tx,
+                &self.resource_events,
                 &self.accounting_event_tx,
                 LinkResourceEvent::Concluded {
                     link_id,
@@ -7837,7 +8051,7 @@ impl LinkManager {
 
     /// Install the bounded best-effort Resource lifecycle channel.
     pub fn set_resource_event_channel(&mut self, tx: mpsc::Sender<LinkResourceEvent>) {
-        self.resource_event_tx = Some(tx);
+        self.resource_events.tx = Some(tx);
     }
 
     /// Install the ordered unbounded accounting stream described by
@@ -8402,6 +8616,57 @@ impl LinkManager {
         })
     }
 
+    fn send_tracked_link_resource(
+        &mut self,
+        link_id: &[u8; 16],
+        payload: Vec<u8>,
+        options: ResourceOptions,
+        progress: watch::Sender<f64>,
+        conclusion: oneshot::Sender<Result<LinkSessionResourceReceipt, LinkSessionResourceError>>,
+    ) -> Result<LinkResourceSendReceipt, LinkSendError> {
+        let active = self
+            .active_links
+            .get(link_id)
+            .ok_or(LinkSendError::LinkNotFound)?;
+        if !matches!(active.link.state, LinkState::Active | LinkState::Stale) {
+            return Err(LinkSendError::LinkNotActive);
+        }
+        if active.link.session_keys().is_none() {
+            return Err(LinkSendError::NoSessionKeys);
+        }
+        let data_size = payload.len();
+        let (resource_hash, total_segments) = self
+            .start_resource_transfer_inner(
+                link_id,
+                ResourceTransferStart {
+                    data: payload,
+                    metadata: options.metadata,
+                    auto_compress: options.auto_compress,
+                    app_flag: options.app_flag,
+                    request_id: None,
+                    is_response: false,
+                    allow_handshake: false,
+                },
+            )
+            .ok_or(LinkSendError::ResourceStartFailed)?;
+        self.resource_events.track(
+            *link_id,
+            resource_hash,
+            TrackedOutboundResource {
+                data_size,
+                total_segments,
+                transfer_size: 0,
+                last_segment_hash: resource_hash,
+                progress,
+                conclusion,
+            },
+        );
+        Ok(LinkResourceSendReceipt {
+            link_id: *link_id,
+            resource_hash,
+        })
+    }
+
     /// Send a packet when the payload fits the Link MDU, otherwise a Resource.
     /// Both receipt variants identify locally admitted work; delivery is observed
     /// separately through proof and Resource lifecycle notifications.
@@ -8464,7 +8729,7 @@ impl LinkManager {
                     };
                     queue.remove(position);
                     Self::emit_resource_event(
-                        &self.resource_event_tx,
+                        &self.resource_events,
                         &self.accounting_event_tx,
                         LinkResourceEvent::Concluded {
                             link_id: *link_id,
@@ -8532,7 +8797,7 @@ impl LinkManager {
                     active,
                     &mut self.active_inbound_lifecycles,
                     &mut self.pending_inbound_request_resources,
-                    &self.resource_event_tx,
+                    &self.resource_events,
                     &self.accounting_event_tx,
                     *link_id,
                     logical_id,
@@ -8544,7 +8809,7 @@ impl LinkManager {
 
         if direction == LinkResourceDirection::Outbound {
             Self::emit_resource_event(
-                &self.resource_event_tx,
+                &self.resource_events,
                 &self.accounting_event_tx,
                 LinkResourceEvent::Concluded {
                     link_id: *link_id,
@@ -8718,11 +8983,13 @@ impl LinkManager {
                 data,
                 metadata,
                 auto_compress,
+                app_flag: false,
                 request_id: None,
                 is_response: false,
                 allow_handshake: false,
             },
         )
+        .map(|(resource_id, _)| resource_id)
     }
 
     fn start_response_resource(
@@ -8739,22 +9006,26 @@ impl LinkManager {
                 data,
                 metadata,
                 auto_compress,
+                app_flag: false,
                 request_id: Some(request_id.to_vec()),
                 is_response: true,
                 allow_handshake: false,
             },
         )
+        .map(|(resource_id, _)| resource_id)
     }
 
+    /// Returns the logical Resource hash and its segment count.
     fn start_resource_transfer_inner(
         &mut self,
         link_id: &[u8; 16],
         request: ResourceTransferStart,
-    ) -> Option<[u8; 32]> {
+    ) -> Option<([u8; 32], usize)> {
         let ResourceTransferStart {
             data,
             metadata,
             auto_compress,
+            app_flag,
             request_id,
             is_response,
             allow_handshake,
@@ -8817,6 +9088,10 @@ impl LinkManager {
             .ok()?
             .segments
         };
+        let mut resources = resources;
+        for resource in &mut resources {
+            resource.flags.app_flag = app_flag;
+        }
 
         let resource_key = resources
             .first()
@@ -8831,7 +9106,7 @@ impl LinkManager {
         let rest = (!transfers.is_empty()).then_some(OutboundSplitQueue::Prebuilt(transfers));
         self.admit_outbound_resource(link_id, resource_key, first, rest)?;
         Self::emit_resource_event(
-            &self.resource_event_tx,
+            &self.resource_events,
             &self.accounting_event_tx,
             LinkResourceEvent::Started {
                 link_id: *link_id,
@@ -8842,7 +9117,7 @@ impl LinkManager {
             },
         );
 
-        Some(resource_key)
+        Some((resource_key, total_segments))
     }
 
     fn outbound_busy(active: &ActiveLink) -> bool {
@@ -8965,7 +9240,7 @@ impl LinkManager {
                     }
                 } else {
                     Self::emit_resource_event(
-                        &self.resource_event_tx,
+                        &self.resource_events,
                         &self.accounting_event_tx,
                         LinkResourceEvent::Concluded {
                             link_id,
@@ -9105,7 +9380,7 @@ impl LinkManager {
                         );
                     }
                     Self::emit_resource_event(
-                        &self.resource_event_tx,
+                        &self.resource_events,
                         &self.accounting_event_tx,
                         LinkResourceEvent::Concluded {
                             link_id: *link_id,
@@ -9122,7 +9397,7 @@ impl LinkManager {
                     active,
                     &mut self.active_inbound_lifecycles,
                     &mut self.pending_inbound_request_resources,
-                    &self.resource_event_tx,
+                    &self.resource_events,
                     &self.accounting_event_tx,
                     *link_id,
                     *resource_hash,
@@ -10831,11 +11106,13 @@ mod tests {
                     data: b"fetch-response".to_vec(),
                     metadata: None,
                     auto_compress: false,
+                    app_flag: false,
                     request_id: None,
                     is_response: false,
                     allow_handshake: true,
                 },
             )
+            .map(|(resource_id, _)| resource_id)
             .expect("request-triggered resource can start during handshake");
 
         let outbound = next_transport_message(&mut transport_rx).expect("resource adv queued");
@@ -15172,6 +15449,191 @@ mod tests {
         );
     }
 
+    fn manager_with_responder_link(
+        responder_link: Link,
+    ) -> (LinkManager, mpsc::Receiver<TransportMessage>) {
+        let (transport_tx, transport_rx) = mpsc::channel(16);
+        let (_event_tx, event_rx) = mpsc::channel(16);
+        let mut lm = LinkManager::new(transport_tx, event_rx, [0xC6; 16], None);
+        lm.active_links.insert(
+            responder_link.link_id,
+            ActiveLink {
+                link: responder_link,
+                _interface_id: 1,
+                interface_owner: None,
+                endpoint_authority: None,
+                channel: None,
+                inbound_resources: HashMap::new(),
+                outbound_resources: HashMap::new(),
+                outbound_split_queues: HashMap::new(),
+                inbound_split_resources: HashMap::new(),
+                segment_routing: HashMap::new(),
+                inbound_spools: HashMap::new(),
+                packet_delivery: None,
+            },
+        );
+        (lm, transport_rx)
+    }
+
+    fn link_proof_packet(
+        link_id: [u8; 16],
+        context: rns_wire::context::PacketContext,
+        proof: &[u8],
+    ) -> Vec<u8> {
+        let header = rns_wire::header::PacketHeader {
+            flags: rns_wire::flags::PacketFlags {
+                header_type: rns_wire::flags::HeaderType::Header1,
+                context_flag: false,
+                transport_type: rns_wire::flags::TransportType::Broadcast,
+                destination_type: rns_wire::flags::DestinationType::Link,
+                packet_type: rns_wire::flags::PacketType::Proof,
+            },
+            hops: 0,
+            transport_id: None,
+            destination_hash: link_id,
+            context,
+        };
+        let mut raw = header.pack();
+        raw.extend_from_slice(proof);
+        raw
+    }
+
+    #[test]
+    fn a_responder_packet_receipt_concludes_by_proof_or_timeout() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
+        let (initiator_link, responder_link, _identity_key) = handshaken_link_pair_with_identity();
+        let link_id = responder_link.link_id;
+        let (mut lm, _transport_rx) = manager_with_responder_link(responder_link);
+        let mut send = |payload: &[u8]| {
+            let (outcome, outcome_rx) = oneshot::channel();
+            let (result_tx, mut result_rx) = oneshot::channel();
+            lm.handle_command(LinkManagerCommand::SendLinkPacketWithReceipt {
+                link_id,
+                payload: payload.to_vec(),
+                outcome,
+                result_tx,
+            });
+            (result_rx.try_recv().unwrap().unwrap(), outcome_rx)
+        };
+        let (proved, mut proved_outcome) = send(b"proved");
+        let (_unproved, mut unproved_outcome) = send(b"unproved");
+
+        let proof = initiator_link
+            .prove_packet_with_local_signer(&proved.packet_hash)
+            .unwrap();
+        lm.handle_inbound_packet(
+            &link_proof_packet(link_id, rns_wire::context::PacketContext::None, &proof),
+            1,
+        );
+        assert!(matches!(
+            proved_outcome.try_recv(),
+            Ok(PacketDeliveryOutcome::Delivered { .. })
+        ));
+
+        // Transport.jobs: the receipt check after its timeout fails it.
+        assert!(unproved_outcome.try_recv().is_err());
+        lm.packet_receipts
+            .poll(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert_eq!(
+            unproved_outcome.try_recv(),
+            Ok(PacketDeliveryOutcome::TimedOut)
+        );
+    }
+
+    #[test]
+    fn a_responder_resource_concludes_on_its_receipt() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
+        let (initiator_link, responder_link, _identity_key) = handshaken_link_pair_with_identity();
+        let link_id = responder_link.link_id;
+        let (mut lm, mut transport_rx) = manager_with_responder_link(responder_link);
+        let mut start = |lm: &mut LinkManager, payload: &[u8], app_flag: bool| {
+            let (progress, progress_rx) = watch::channel(0.0);
+            let (conclusion, conclusion_rx) = oneshot::channel();
+            let (result_tx, mut result_rx) = oneshot::channel();
+            lm.handle_command(LinkManagerCommand::SendLinkResourceWithReceipt {
+                link_id,
+                payload: payload.to_vec(),
+                options: ResourceOptions {
+                    app_flag,
+                    ..ResourceOptions::default()
+                },
+                progress,
+                conclusion,
+                result_tx,
+            });
+            let receipt = result_rx.try_recv().unwrap().unwrap();
+            let TransportMessage::Outbound(request) =
+                next_transport_message(&mut transport_rx).expect("resource ADV outbound")
+            else {
+                panic!("expected outbound resource ADV");
+            };
+            (receipt, request, progress_rx, conclusion_rx)
+        };
+
+        let (receipt, advertisement, progress_rx, mut conclusion_rx) =
+            start(&mut lm, b"deposit", true);
+        let (header, offset) = rns_wire::header::PacketHeader::unpack(&advertisement.raw).unwrap();
+        assert_eq!(
+            header.context,
+            rns_wire::context::PacketContext::ResourceAdv
+        );
+        let plaintext = initiator_link
+            .decrypt(&advertisement.raw[offset..])
+            .unwrap();
+        assert!(
+            ResourceAdvertisement::unpack(&plaintext)
+                .unwrap()
+                .flags
+                .app_flag
+        );
+        let (proof, transfer_size) = {
+            let transfer = &lm.active_links[&link_id].outbound_resources[&receipt.resource_hash];
+            let mut proof = transfer.resource.resource_hash.to_vec();
+            proof.extend_from_slice(&transfer.resource.expected_proof);
+            (proof, transfer.resource.total_size)
+        };
+        lm.handle_inbound_packet(
+            &link_proof_packet(
+                link_id,
+                rns_wire::context::PacketContext::ResourcePrf,
+                &proof,
+            ),
+            1,
+        );
+        let concluded = conclusion_rx.try_recv().unwrap().unwrap();
+        assert_eq!(concluded.resource_id, receipt.resource_hash);
+        assert_eq!(concluded.last_segment_hash, receipt.resource_hash);
+        assert_eq!(concluded.data_size, b"deposit".len());
+        assert_eq!(concluded.total_segments, 1);
+        assert_eq!(concluded.transfer_size, transfer_size);
+        assert_eq!(*progress_rx.borrow(), 1.0);
+
+        // A closed Link fails what it still carried.
+        let (_, _, _, mut conclusion_rx) = start(&mut lm, b"stranded", false);
+        lm.close_link(link_id, CloseReason::DestinationClosed, false);
+        assert!(matches!(
+            conclusion_rx.try_recv(),
+            Ok(Err(LinkSessionResourceError::Failed(_)))
+        ));
+    }
+
+    #[test]
+    fn no_data_for_is_reported_for_known_links() {
+        let _stamps = crate::destination_stamper::test_settings::blocking_shared();
+        let (_initiator_link, responder_link, _identity_key) = handshaken_link_pair_with_identity();
+        let link_id = responder_link.link_id;
+        let (mut lm, _transport_rx) = manager_with_responder_link(responder_link);
+        let (result_tx, mut result_rx) = oneshot::channel();
+        lm.handle_command(LinkManagerCommand::LinkNoDataFor { link_id, result_tx });
+        assert!(result_rx.try_recv().unwrap().is_some());
+        let (result_tx, mut result_rx) = oneshot::channel();
+        lm.handle_command(LinkManagerCommand::LinkNoDataFor {
+            link_id: [0; 16],
+            result_tx,
+        });
+        assert_eq!(result_rx.try_recv().unwrap(), None);
+    }
+
     #[test]
     fn outbound_resource_can_be_cancelled_through_manager_command() {
         let _stamps = crate::destination_stamper::test_settings::blocking_shared();
@@ -17105,7 +17567,10 @@ mod tests {
             .try_send((b"legacy tuple queued".to_vec(), [0xEE; 16]))
             .unwrap();
         let (accounting_tx, mut accounting_rx) = mpsc::unbounded_channel();
-        let legacy_event_tx = Some(legacy_event_tx);
+        let legacy_event_tx = ResourceEvents {
+            tx: Some(legacy_event_tx),
+            ..ResourceEvents::default()
+        };
         let legacy_completion_tx = Some(legacy_completion_tx);
         let legacy_tuple_tx = Some(legacy_tuple_tx);
         let accounting_tx = Some(accounting_tx);
@@ -17277,7 +17742,7 @@ mod tests {
         );
 
         LinkManager::emit_resource_event(
-            &manager.resource_event_tx,
+            &manager.resource_events,
             &manager.accounting_event_tx,
             LinkResourceEvent::Started {
                 link_id,
@@ -17325,7 +17790,7 @@ mod tests {
         let (accounting_tx, accounting_rx) = mpsc::unbounded_channel();
         drop(accounting_rx);
         let accounting_tx = Some(accounting_tx);
-        let no_events = None;
+        let no_events = ResourceEvents::default();
         let no_completions = None;
         let no_legacy_completions = None;
         LinkManager::emit_resource_event(

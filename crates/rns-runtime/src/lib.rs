@@ -15,6 +15,7 @@ pub mod jobs;
 pub mod lifecycle;
 pub mod link_client;
 mod link_endpoint;
+pub mod link_handle;
 pub mod link_manager;
 mod link_packet_delivery;
 pub mod link_session;
@@ -47,6 +48,7 @@ pub mod prelude {
         RegisteredDestination, ResourceAcceptPolicy,
     };
     pub use crate::lifecycle::ShutdownSignal;
+    pub use crate::link_handle::{LinkHandle, LinkHandleError, LinkResourceHandle};
     pub use crate::link_manager::{
         DeferredAdmission, DestinationAnnounceOptions, DestinationRequest, RequestOutcome,
     };
