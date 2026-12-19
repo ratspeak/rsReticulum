@@ -61,8 +61,8 @@ pub mod prelude {
         LinkConnectOptions, OutboundPacket, PacketReceiptHandle, PacketReceiptStatus,
         RNodeReadinessError, RNodeRuntimeLookupError, RNodeRuntimeObserver, RNodeRuntimeSpawnError,
         RecalledDestination, ReceiptError, ReticulumError, ReticulumHandle, SendError, SendOptions,
-        SendResult, SpawnedRNodeRuntime, StartupRNodeRuntime, init, init_with_options,
-        init_with_options_and_rnode_startup_options,
+        SendResult, SpawnedRNodeRuntime, StartupRNodeRuntime, connect_link_on_transport, init,
+        init_with_options, init_with_options_and_rnode_startup_options,
     };
     pub use rns_identity::destination::{
         AllowPolicy, DestType, Destination, DestinationPacketError, DestinationPacketOptions,

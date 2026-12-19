@@ -1230,6 +1230,105 @@ pub enum LinkConnectError {
     Session(#[from] LinkSessionError),
 }
 
+/// Open a persistent [`LinkSession`] through a transport actor, as
+/// [`ReticulumHandle::connect_link`] does: resolve the destination's identity,
+/// requesting a path when needed, then connect with Python's establishment
+/// timeout (`Link.__init__`), the first-hop timeout plus the per-hop timeout
+/// times at least one hop. Hops and the first-hop timeout come from this
+/// actor's path table; file responses default to the system temp dir.
+pub async fn connect_link_on_transport(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    destination_hash: [u8; 16],
+    local_identity: Identity,
+    options: LinkConnectOptions,
+) -> Result<LinkSession, LinkConnectError> {
+    connect_link_with(
+        transport_tx,
+        destination_hash,
+        local_identity,
+        &options,
+        None,
+    )
+    .await
+}
+
+async fn connect_link_with(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    destination_hash: [u8; 16],
+    local_identity: Identity,
+    options: &LinkConnectOptions,
+    runtime: Option<&ReticulumHandle>,
+) -> Result<LinkSession, LinkConnectError> {
+    let config =
+        resolve_link_session_config(transport_tx, destination_hash, options, runtime).await?;
+    LinkSession::connect(transport_tx.clone(), local_identity, config)
+        .await
+        .map_err(LinkConnectError::Session)
+}
+
+/// A runtime answers path queries through its shared instance when it is a client of one.
+async fn resolve_link_session_config(
+    transport_tx: &mpsc::Sender<TransportMessage>,
+    destination_hash: [u8; 16],
+    options: &LinkConnectOptions,
+    runtime: Option<&ReticulumHandle>,
+) -> Result<LinkSessionConfig, LinkConnectError> {
+    let recalled = crate::destination_resolver::resolve_destination_on_transport(
+        transport_tx,
+        destination_hash,
+        crate::destination_resolver::DestinationResolveOptions::new(options.path_timeout),
+    )
+    .await?;
+    let recalled = recalled_destination_from_rpc(recalled)?;
+    // Link.py takes the hop count from `Transport.hops_to`, the path, never
+    // from the remembered announce, whose hop count may be older or unknown.
+    let (hops, establishment_timeout) = match runtime {
+        Some(runtime) => {
+            let hops = runtime.hops_to(destination_hash).await?;
+            let timeout = match options.establishment_timeout {
+                Some(timeout) => timeout,
+                None => link_establishment_timeout(
+                    runtime.first_hop_timeout(destination_hash).await?,
+                    hops,
+                )?,
+            };
+            (hops, timeout)
+        }
+        None => {
+            let (hops, first_hop_timeout) =
+                crate::link_endpoint::initiator_path_timing(transport_tx, destination_hash)
+                    .await
+                    .map_err(|_| ControlError::ChannelClosed)?;
+            let timeout = match options.establishment_timeout {
+                Some(timeout) => timeout,
+                None => link_establishment_timeout(
+                    Duration::try_from_secs_f64(first_hop_timeout).map_err(|_| {
+                        ControlError::UnexpectedResponse {
+                            operation: "first-hop timeout query",
+                        }
+                    })?,
+                    hops,
+                )?,
+            };
+            (hops, timeout)
+        }
+    };
+
+    Ok(LinkSessionConfig {
+        destination_hash,
+        remote_public_key: recalled.identity.get_public_key(),
+        hops,
+        establishment_timeout,
+        client_label: options.client_label.clone(),
+        identify: options.identify,
+        track_phy_stats: options.track_phy_stats,
+        proof_strategy: rns_identity::destination::ProofStrategy::ProveNone,
+        resource_dir: runtime
+            .map(|runtime| StoragePaths::from_config_dir(&runtime.config_dir).resource_dir),
+        inbound_reassembly_limit: options.inbound_reassembly_limit,
+    })
+}
+
 fn link_establishment_timeout(
     first_hop_timeout: Duration,
     hops: u8,
@@ -1567,49 +1666,14 @@ impl ReticulumHandle {
         local_identity: Identity,
         options: LinkConnectOptions,
     ) -> Result<LinkSession, LinkConnectError> {
-        let config = self
-            .resolve_link_session_config(destination_hash, &options)
-            .await?;
-        LinkSession::connect(self.transport_tx.clone(), local_identity, config)
-            .await
-            .map_err(LinkConnectError::Session)
-    }
-
-    async fn resolve_link_session_config(
-        &self,
-        destination_hash: [u8; 16],
-        options: &LinkConnectOptions,
-    ) -> Result<LinkSessionConfig, LinkConnectError> {
-        let recalled = crate::destination_resolver::resolve_destination_on_transport(
+        connect_link_with(
             &self.transport_tx,
             destination_hash,
-            crate::destination_resolver::DestinationResolveOptions::new(options.path_timeout),
+            local_identity,
+            &options,
+            Some(self),
         )
-        .await?;
-        let recalled = recalled_destination_from_rpc(recalled)?;
-        // Link.py takes the hop count from `Transport.hops_to`, the path, never
-        // from the remembered announce, whose hop count may be older or unknown.
-        let hops = self.hops_to(destination_hash).await?;
-        let establishment_timeout = match options.establishment_timeout {
-            Some(timeout) => timeout,
-            None => {
-                let first_hop_timeout = self.first_hop_timeout(destination_hash).await?;
-                link_establishment_timeout(first_hop_timeout, hops)?
-            }
-        };
-
-        Ok(LinkSessionConfig {
-            destination_hash,
-            remote_public_key: recalled.identity.get_public_key(),
-            hops,
-            establishment_timeout,
-            client_label: options.client_label.clone(),
-            identify: options.identify,
-            track_phy_stats: options.track_phy_stats,
-            proof_strategy: rns_identity::destination::ProofStrategy::ProveNone,
-            resource_dir: Some(StoragePaths::from_config_dir(&self.config_dir).resource_dir),
-            inbound_reassembly_limit: options.inbound_reassembly_limit,
-        })
+        .await
     }
 
     /// Subscribe to matching validated announce events with capacity 128.
@@ -14816,10 +14880,14 @@ loglevel = 7
             track_phy_stats: true,
             inbound_reassembly_limit: Some(7),
         };
-        let config = handle
-            .resolve_link_session_config(destination_hash, &options)
-            .await
-            .unwrap();
+        let config = resolve_link_session_config(
+            &handle.transport_tx,
+            destination_hash,
+            &options,
+            Some(&handle),
+        )
+        .await
+        .unwrap();
         assert_eq!(config.destination_hash, destination_hash);
         assert_eq!(config.remote_public_key, remote_public_key);
         assert_eq!(config.hops, 3, "the path's hops, not the announce's");
@@ -14902,16 +14970,70 @@ loglevel = 7
 
         let mut handle = dummy_handle();
         handle.transport_tx = transport_tx;
-        let config = handle
-            .resolve_link_session_config(destination_hash, &LinkConnectOptions::default())
-            .await
-            .unwrap();
+        let config = resolve_link_session_config(
+            &handle.transport_tx,
+            destination_hash,
+            &LinkConnectOptions::default(),
+            Some(&handle),
+        )
+        .await
+        .unwrap();
         assert_eq!(config.remote_public_key, remote_public_key);
         assert_eq!(
             config.hops, 2,
             "current authoritative hops must replace stale recalled metadata"
         );
         assert_eq!(config.establishment_timeout, Duration::from_secs_f64(14.5));
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transport_link_config_takes_python_timing_from_the_actor() {
+        let (transport_tx, mut transport_rx) = mpsc::channel::<TransportMessage>(1);
+        let remote_public_key = Identity::new().get_public_key();
+        let destination_hash = [0x46; 16];
+        let responder = tokio::spawn(async move {
+            for first_hop in [Some(2.5), None] {
+                let responses = [
+                    TransportQueryResponse::RecalledDestination(Some({
+                        let mut entry = RecalledDestinationRpcEntry::default();
+                        entry.dest_hash = destination_hash;
+                        entry.public_key = remote_public_key;
+                        entry.hops = 9;
+                        entry
+                    })),
+                    TransportQueryResponse::IntResult(3),
+                    TransportQueryResponse::FloatResult(first_hop),
+                ];
+                for (expected, response) in ["RecallDestination", "HopsTo", "FirstHopTimeout"]
+                    .into_iter()
+                    .zip(responses)
+                {
+                    let Some(TransportMessage::Rpc { query, response_tx }) =
+                        transport_rx.recv().await
+                    else {
+                        panic!("expected {expected} RPC");
+                    };
+                    assert!(format!("{query:?}").starts_with(expected), "{query:?}");
+                    response_tx.send(response).expect("response receiver");
+                }
+            }
+        });
+
+        let options = LinkConnectOptions::default();
+        let config = resolve_link_session_config(&transport_tx, destination_hash, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(config.remote_public_key, remote_public_key);
+        assert_eq!(config.hops, 3, "the path's hops, not the announce's");
+        assert_eq!(config.establishment_timeout, Duration::from_secs_f64(20.5));
+        assert_eq!(config.resource_dir, None);
+
+        // Link.py: an unknown first hop counts as one default per-hop timeout.
+        let config = resolve_link_session_config(&transport_tx, destination_hash, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(config.establishment_timeout, Duration::from_secs(24));
         responder.await.unwrap();
     }
 
@@ -14974,9 +15096,13 @@ loglevel = 7
         let mut handle = dummy_handle();
         handle.transport_tx = transport_tx;
         assert!(matches!(
-            handle
-                .resolve_link_session_config(destination_hash, &LinkConnectOptions::default())
-                .await,
+            resolve_link_session_config(
+                &handle.transport_tx,
+                destination_hash,
+                &LinkConnectOptions::default(),
+                Some(&handle),
+            )
+            .await,
             Err(LinkConnectError::Control(ControlError::ChannelClosed))
         ));
         responder.await.unwrap();
