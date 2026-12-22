@@ -187,9 +187,13 @@ impl Config {
     /// management, blackhole and interface-discovery identity hash lists.
     /// Normal OS symlink following applies; callers enforce config-path policy.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
-        let content = std::fs::read_to_string(path)?;
-        let mut config = Self::parse(&content)?;
-        config.prepare_loaded_reticulum_config(path)?;
+        Self::from_text(&std::fs::read_to_string(path)?)
+    }
+
+    /// [`Self::from_file`] on a file's text.
+    pub(crate) fn from_text(content: &str) -> Result<Self, ConfigError> {
+        let mut config = Self::parse(content)?;
+        config.prepare_loaded_reticulum_config()?;
         Ok(config)
     }
 
@@ -385,7 +389,7 @@ impl Config {
         Ok(())
     }
 
-    fn prepare_loaded_reticulum_config(&mut self, _config_path: &Path) -> Result<(), ConfigError> {
+    fn prepare_loaded_reticulum_config(&mut self) -> Result<(), ConfigError> {
         let Some(section) = self.section_mut("reticulum") else {
             return Ok(());
         };

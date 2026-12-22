@@ -521,6 +521,7 @@ pub struct ReticulumHandle {
     link_endpoint_dispatch: rns_transport::link_endpoint_dispatch::LinkEndpointDispatchHandle,
     announce_dispatch: rns_transport::announce_dispatch::AnnounceDispatchHandle,
     pub config_dir: PathBuf,
+    read_config: ReadConfig,
     pub instance_mode: InstanceMode,
     pub interface_configs: Vec<interface_factory::InterfaceConfig>,
     /// ID allocator for interfaces spawned dynamically after init.
@@ -2467,7 +2468,10 @@ impl ReticulumHandle {
     /// The configuration's `BLEPeerInterface` section, an enabled one first.
     #[cfg(feature = "ble")]
     pub fn configured_ble_peer_name(&self) -> Option<String> {
-        let config = Config::from_file(&self.config_dir.join("config")).ok()?;
+        let config = self
+            .read_config
+            .load(&self.config_dir.join("config"))
+            .ok()?;
         let sections: Vec<_> = config
             .subsections("interfaces")
             .into_iter()
@@ -2722,7 +2726,7 @@ impl ReticulumHandle {
             tracing::warn!("Attempt to attach existing interface \"{name}\"");
             return Some(false);
         }
-        let config = match Config::from_file(&self.config_dir.join("config")) {
+        let config = match self.read_config.load(&self.config_dir.join("config")) {
             Ok(config) => config,
             Err(error) => {
                 tracing::error!(
@@ -3250,6 +3254,39 @@ pub struct InitOptions {
     /// memory budget. `None` keeps upstream's `hashlist_maxsize`
     /// (Transport.py), [`rns_transport::constants::HASHLIST_MAXSIZE`].
     pub hashlist_maxsize: Option<usize>,
+    /// Embedder choice: how the `config` file's text is read, for a host that
+    /// keeps it encrypted.
+    pub read_config: ReadConfig,
+}
+
+/// How a `config` file's text is read; [`std::fs::read_to_string`] by default.
+#[derive(Clone, Copy)]
+pub struct ReadConfig(pub fn(&Path) -> std::io::Result<String>);
+
+impl Default for ReadConfig {
+    fn default() -> Self {
+        Self(|path| std::fs::read_to_string(path))
+    }
+}
+
+impl std::fmt::Debug for ReadConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReadConfig")
+    }
+}
+
+impl PartialEq for ReadConfig {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for ReadConfig {}
+
+impl ReadConfig {
+    fn load(self, path: &Path) -> Result<Config, ConfigError> {
+        Config::from_text(&(self.0)(path)?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4252,7 +4289,7 @@ pub async fn init_with_policy_holding(
     paths.ensure_dirs().map_err(ReticulumError::Io)?;
 
     let config_path = config_dir.join("config");
-    let (mut config, config_created) = load_or_create_config(&config_path)?;
+    let (mut config, config_created) = load_or_create_config(&config_path, options.read_config)?;
     hold_interfaces(&mut config, held);
     if config_created {
         rns_transport::notice!(
@@ -5085,6 +5122,7 @@ pub async fn init_with_policy_holding(
         link_endpoint_dispatch,
         announce_dispatch,
         config_dir: config_dir.clone(),
+        read_config: options.read_config,
         instance_mode,
         interface_configs: interfaces,
         id_gen: id_gen.clone(),
@@ -11630,7 +11668,7 @@ pub fn configure_destination_stamper(
     let config_dir = resolve_config_dir(configdir);
     let config_path = config_dir.join("config");
     let config = if config_path.exists() {
-        Config::from_file(&config_path)
+        options.read_config.load(&config_path)
     } else {
         Config::parse(Config::default_config())
     }
@@ -11661,9 +11699,9 @@ fn hold_interfaces(config: &mut Config, held: &[String]) {
     }
 }
 
-fn load_or_create_config(path: &Path) -> Result<(Config, bool), ReticulumError> {
+fn load_or_create_config(path: &Path, read: ReadConfig) -> Result<(Config, bool), ReticulumError> {
     if path.exists() {
-        Config::from_file(path)
+        read.load(path)
             .map(|config| (config, false))
             .map_err(ReticulumError::Config)
     } else {
@@ -14432,6 +14470,7 @@ loglevel = 7
                 .0
                 .announce_dispatch_handle(),
             config_dir: PathBuf::from("/tmp/dummy"),
+            read_config: ReadConfig::default(),
             instance_mode: InstanceMode::Standalone,
             interface_configs: Vec::new(),
             id_gen: Arc::new(AtomicU64::new(0)),

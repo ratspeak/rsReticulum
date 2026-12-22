@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Encryption and hashing use the processor's own AES and SHA instructions on ARM (Apple devices, Android, Raspberry Pi), as they already did on Intel and AMD, so both are several times faster there.
+- Applications can keep the config file and ratchet keys encrypted: `InitOptions::read_config`, `RatchetRing::to_signed_bytes`, and `RatchetRing::from_signed_bytes`.
 
 ## 1.6.1 - 2026-12-19
 

@@ -896,6 +896,17 @@ mod tests {
         .unwrap();
         assert_eq!(policy().destination_value, 25.0);
         assert!(!bare.join("config").exists());
+
+        // A config the host keeps its own way is read its way.
+        std::fs::write(bare.join("config"), b"sealed").unwrap();
+        let mut options = crate::reticulum::InitOptions::default();
+        assert!(crate::reticulum::configure_destination_stamper(bare.to_str(), &options).is_err());
+        options.read_config = crate::reticulum::ReadConfig(|path| {
+            assert_eq!(std::fs::read(path)?, b"sealed");
+            Ok("[stamps]\n  destination_value = 9\n".into())
+        });
+        crate::reticulum::configure_destination_stamper(bare.to_str(), &options).unwrap();
+        assert_eq!(policy().destination_value, 9.0);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(bare);
     }

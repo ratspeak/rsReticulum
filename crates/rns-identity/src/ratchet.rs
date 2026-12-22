@@ -14,7 +14,8 @@ use crate::persistence::{self, SecretBytes};
 /// an untrusted ring file.
 pub const RATCHET_RING_MAX_KEYS: usize = 4096;
 const RATCHET_PACKED_MAX_BYTES: usize = RATCHET_RING_MAX_KEYS * 34 + 8;
-const RATCHET_FILE_MAX_BYTES: usize = RATCHET_PACKED_MAX_BYTES + 1024;
+/// The largest ratchet ring file accepted.
+pub const RATCHET_FILE_MAX_BYTES: usize = RATCHET_PACKED_MAX_BYTES + 1024;
 const RECEIVED_RATCHET_FILE_MAX_BYTES: usize = 1024;
 
 fn wall_time_secs() -> f64 {
@@ -335,15 +336,7 @@ impl RatchetRing {
         identity: &Identity,
         durable: bool,
     ) -> std::io::Result<()> {
-        let ratchets_packed = pack_ratchet_keys(&self.keys)?;
-        let signature = identity.sign(&ratchets_packed).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "identity cannot sign ratchet ring",
-            )
-        })?;
-
-        let buf = encode_ring_file(&signature, &ratchets_packed)?;
+        let buf = self.to_signed_bytes(identity)?;
         if durable {
             persistence::durable_write(path, &buf)
                 .map(|_| ())
@@ -351,6 +344,34 @@ impl RatchetRing {
         } else {
             persistence::atomic_write(path, &buf)
         }
+    }
+
+    /// What [`Self::save_verified`] writes, for a caller that keeps the ring
+    /// its own way, such as encrypted.
+    pub fn to_signed_bytes(&self, identity: &Identity) -> std::io::Result<Zeroizing<Vec<u8>>> {
+        let ratchets_packed = pack_ratchet_keys(&self.keys)?;
+        let signature = identity.sign(&ratchets_packed).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "identity cannot sign ratchet ring",
+            )
+        })?;
+        encode_ring_file(&signature, &ratchets_packed)
+    }
+
+    /// The ring in `data`, a file's contents, and its signature, which is not
+    /// verified: [`Self::load`] without the file. Use
+    /// [`Self::from_signed_bytes`] for authenticated loading.
+    pub fn from_bytes_unverified(data: &[u8]) -> std::io::Result<(Self, [u8; 64])> {
+        Self::check_file_len(data)?;
+        Self::decode(data).map(|decoded| (decoded.ring, decoded.signature))
+    }
+
+    fn check_file_len(data: &[u8]) -> std::io::Result<()> {
+        if data.len() > RATCHET_FILE_MAX_BYTES {
+            return Err(invalid_data("ratchet ring file exceeds size limit"));
+        }
+        Ok(())
     }
 
     /// Load the ring, retrying with 1s/2s/4s backoff to ride out transient
@@ -395,7 +416,16 @@ impl RatchetRing {
     /// [`LoadedRatchetRing::format`] if the caller requires canonical coverage.
     pub fn load_verified(path: &Path, identity: &Identity) -> std::io::Result<LoadedRatchetRing> {
         let data = persistence::read_secret_file(path, RATCHET_FILE_MAX_BYTES)?;
-        let decoded = Self::decode(&data)?;
+        Self::from_signed_bytes(&data, identity)
+    }
+
+    /// [`Self::load_verified`] on a file's contents.
+    pub fn from_signed_bytes(
+        data: &[u8],
+        identity: &Identity,
+    ) -> std::io::Result<LoadedRatchetRing> {
+        Self::check_file_len(data)?;
+        let decoded = Self::decode(data)?;
 
         let format = if identity.verify(&decoded.packed, &decoded.signature) {
             RatchetRingFormat::Canonical
@@ -1154,6 +1184,31 @@ mod tests {
 
         assert!(!ring.set_retained_ratchets(0));
         assert_eq!(ring.retained_ratchets(), 5);
+    }
+
+    #[test]
+    fn signed_bytes_are_the_file_and_only_their_identity_opens_them() {
+        let path = std::env::temp_dir().join(format!(
+            "reticulum-signed-ring-{}",
+            hex::encode(rns_crypto::random::random_32())
+        ));
+        let identity = Identity::new();
+        let mut ring = RatchetRing::new();
+        ring.rotate();
+        let bytes = ring.to_signed_bytes(&identity).unwrap();
+        ring.save_verified(&path, &identity).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), *bytes);
+        std::fs::remove_file(&path).unwrap();
+
+        let loaded = RatchetRing::from_signed_bytes(&bytes, &identity).unwrap();
+        assert_eq!(loaded.format(), RatchetRingFormat::Canonical);
+        assert_eq!(loaded.ring().private_keys(), ring.private_keys());
+        assert!(RatchetRing::from_signed_bytes(&bytes, &Identity::new()).is_err());
+        let (unverified, _) = RatchetRing::from_bytes_unverified(&bytes).unwrap();
+        assert_eq!(unverified.private_keys(), ring.private_keys());
+        let long = vec![0; RATCHET_FILE_MAX_BYTES + 1];
+        assert!(RatchetRing::from_signed_bytes(&long, &identity).is_err());
+        assert!(RatchetRing::from_bytes_unverified(&long).is_err());
     }
 
     #[test]
