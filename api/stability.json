@@ -42,8 +42,8 @@
       "tier": "candidate-stable",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-identity.txt",
-      "itemCount": 540,
-      "sha256": "4141288b63aa5b267d4c8fb994cf3a6be1092a88220e102899daf7e5c03565c9"
+      "itemCount": 544,
+      "sha256": "975d955bb9f09393538c8b7f70b7de0636c84f36cb31d917cb9c3967e247512e"
     },
     {
       "name": "rns-transport",
@@ -87,8 +87,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-runtime.txt",
-      "itemCount": 2660,
-      "sha256": "dd5f1b74a8f6aee806fe62a5774a377a62c15d0bd3670caa969c8e45ff0aa422"
+      "itemCount": 2670,
+      "sha256": "9b39876673757939d4950e8b7c2bbc47210814f09e7cf0932c0d314622e67e77"
     },
     {
       "name": "rns-tools",

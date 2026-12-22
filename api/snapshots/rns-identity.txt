@@ -432,6 +432,8 @@ impl rns_identity::ratchet::RatchetRing
 pub fn rns_identity::ratchet::RatchetRing::anchor_rotation_at(&mut self, f64) -> bool
 pub fn rns_identity::ratchet::RatchetRing::commit_prepared_rotation(&mut self, rns_identity::ratchet::PreparedRatchetRotation) -> [u8; 32]
 pub fn rns_identity::ratchet::RatchetRing::current_public_key(&self) -> core::option::Option<[u8; 32]>
+pub fn rns_identity::ratchet::RatchetRing::from_bytes_unverified(&[u8]) -> core::io::error::Result<(Self, [u8; 64])>
+pub fn rns_identity::ratchet::RatchetRing::from_signed_bytes(&[u8], &rns_identity::identity::Identity) -> core::io::error::Result<rns_identity::ratchet::LoadedRatchetRing>
 pub fn rns_identity::ratchet::RatchetRing::is_empty(&self) -> bool
 pub fn rns_identity::ratchet::RatchetRing::last_rotation(&self) -> f64
 pub fn rns_identity::ratchet::RatchetRing::len(&self) -> usize
@@ -451,6 +453,7 @@ pub fn rns_identity::ratchet::RatchetRing::save_verified(&self, &std::path::Path
 pub fn rns_identity::ratchet::RatchetRing::save_verified_durable(&self, &std::path::Path, &rns_identity::identity::Identity) -> core::io::error::Result<()>
 pub fn rns_identity::ratchet::RatchetRing::set_ratchet_interval(&mut self, u64) -> bool
 pub fn rns_identity::ratchet::RatchetRing::set_retained_ratchets(&mut self, usize) -> bool
+pub fn rns_identity::ratchet::RatchetRing::to_signed_bytes(&self, &rns_identity::identity::Identity) -> core::io::error::Result<zeroize::Zeroizing<alloc::vec::Vec<u8>>>
 impl core::default::Default for rns_identity::ratchet::RatchetRing
 pub fn rns_identity::ratchet::RatchetRing::default() -> Self
 impl core::ops::drop::Drop for rns_identity::ratchet::RatchetRing
@@ -469,6 +472,7 @@ pub fn rns_identity::ratchet::ReceivedRatchet::new_at([u8; 32], f64) -> Self
 pub fn rns_identity::ratchet::ReceivedRatchet::ratchet_id(&self) -> alloc::vec::Vec<u8>
 pub fn rns_identity::ratchet::ReceivedRatchet::save(&self, &std::path::Path) -> core::io::error::Result<()>
 pub fn rns_identity::ratchet::ReceivedRatchet::save_durable(&self, &std::path::Path) -> core::io::error::Result<()>
+pub const rns_identity::ratchet::RATCHET_FILE_MAX_BYTES: usize
 pub const rns_identity::ratchet::RATCHET_RING_MAX_KEYS: usize
 pub fn rns_identity::ratchet::clean_received_ratchets_dir(&std::path::Path) -> usize
 pub fn rns_identity::ratchet::get_ratchet_id(&[u8; 32]) -> alloc::vec::Vec<u8>

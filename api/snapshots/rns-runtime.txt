@@ -1544,6 +1544,7 @@ pub rns_runtime::prelude::InitOptions::enable_stamping: bool
 pub rns_runtime::prelude::InitOptions::enforce_stamps: bool
 pub rns_runtime::prelude::InitOptions::hashlist_maxsize: core::option::Option<usize>
 pub rns_runtime::prelude::InitOptions::keep_starting_after_interface_failure: bool
+pub rns_runtime::prelude::InitOptions::read_config: rns_runtime::reticulum::ReadConfig
 pub rns_runtime::prelude::InitOptions::require_shared_instance: bool
 pub rns_runtime::prelude::InitOptions::shared_instance_type: core::option::Option<rns_runtime::reticulum::SharedInstanceType>
 pub rns_runtime::prelude::InitOptions::start_interfaces_concurrently: bool
@@ -2001,6 +2002,7 @@ pub rns_runtime::reticulum::InitOptions::enable_stamping: bool
 pub rns_runtime::reticulum::InitOptions::enforce_stamps: bool
 pub rns_runtime::reticulum::InitOptions::hashlist_maxsize: core::option::Option<usize>
 pub rns_runtime::reticulum::InitOptions::keep_starting_after_interface_failure: bool
+pub rns_runtime::reticulum::InitOptions::read_config: rns_runtime::reticulum::ReadConfig
 pub rns_runtime::reticulum::InitOptions::require_shared_instance: bool
 pub rns_runtime::reticulum::InitOptions::shared_instance_type: core::option::Option<rns_runtime::reticulum::SharedInstanceType>
 pub rns_runtime::reticulum::InitOptions::start_interfaces_concurrently: bool
@@ -2053,6 +2055,14 @@ pub async fn rns_runtime::reticulum::RNodeRuntimeObserver::await_ready(&self, co
 pub async fn rns_runtime::reticulum::RNodeRuntimeObserver::changed(&mut self) -> core::option::Option<alloc::sync::Arc<rns_interface::rnode::RNodeRuntimeSnapshot>>
 pub fn rns_runtime::reticulum::RNodeRuntimeObserver::interface_id(&self) -> rns_interface::traits::InterfaceId
 pub fn rns_runtime::reticulum::RNodeRuntimeObserver::snapshot(&self) -> alloc::sync::Arc<rns_interface::rnode::RNodeRuntimeSnapshot>
+pub struct rns_runtime::reticulum::ReadConfig(pub fn(&std::path::Path) -> core::io::error::Result<alloc::string::String>)
+impl core::cmp::Eq for rns_runtime::reticulum::ReadConfig
+impl core::cmp::PartialEq for rns_runtime::reticulum::ReadConfig
+pub fn rns_runtime::reticulum::ReadConfig::eq(&self, &Self) -> bool
+impl core::default::Default for rns_runtime::reticulum::ReadConfig
+pub fn rns_runtime::reticulum::ReadConfig::default() -> Self
+impl core::fmt::Debug for rns_runtime::reticulum::ReadConfig
+pub fn rns_runtime::reticulum::ReadConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rns_runtime::reticulum::RecalledDestination
 pub rns_runtime::reticulum::RecalledDestination::app_data: core::option::Option<alloc::vec::Vec<u8>>
 pub rns_runtime::reticulum::RecalledDestination::destination_hash: [u8; 16]
