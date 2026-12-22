@@ -23,7 +23,8 @@ toml = "0.8"
 x509-cert = { version = "0.2", features = ["pem"] }
 rsa = "0.9"
 # `oid` feature: lets RSA PKCS#1 v1.5 VerifyingKey<Sha256/Sha512> build the DigestInfo prefix.
-sha2 = { workspace = true, features = ["oid"] }
+# On 0.10, with hkdf 0.12, while rsa is.
+sha2 = { version = "0.10", features = ["oid"] }
 der = "0.7"
 const-oid = "0.9"
 

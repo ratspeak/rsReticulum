@@ -3,7 +3,7 @@
 //! the key length — AES-192 and TDES both use 24-byte keys, but differ in block
 //! size (AES 16, TDES 8). TDES (3DES EDE3) is the pre-5.7 YubiKey factory default.
 
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use des::TdesEde3;
 
@@ -73,7 +73,7 @@ fn process(alg: u8, key: &[u8], buf: &mut [u8], decrypt: bool) -> Result<(), Rat
             let cipher = <$cipher>::new_from_slice(key)
                 .map_err(|_| RatkeyError::InvalidHwid("invalid management key".to_string()))?;
             for chunk in buf.chunks_mut($block) {
-                let block = GenericArray::from_mut_slice(chunk);
+                let block = <&mut Array<u8, _>>::try_from(chunk).expect("a whole block");
                 if decrypt {
                     cipher.decrypt_block(block);
                 } else {

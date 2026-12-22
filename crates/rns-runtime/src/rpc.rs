@@ -746,7 +746,7 @@ pub fn decode_response_for_request(
 }
 
 pub fn compute_auth_hmac(key: &[u8], challenge: &[u8]) -> [u8; 32] {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key can be any length");
@@ -758,7 +758,7 @@ pub fn compute_auth_hmac(key: &[u8], challenge: &[u8]) -> [u8; 32] {
 }
 
 pub fn compute_legacy_auth_hmac(key: &[u8], challenge: &[u8]) -> [u8; 16] {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use md5::Md5;
 
     let mut mac = Hmac::<Md5>::new_from_slice(key).expect("HMAC key can be any length");

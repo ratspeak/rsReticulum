@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Encryption and hashing use the processor's own AES and SHA instructions on ARM (Apple devices, Android, Raspberry Pi), as they already did on Intel and AMD, so both are several times faster there.
+
 ## 1.6.1 - 2026-12-19
 
 - Applications can use the complete Link, as Python's `RNS.Link` offers it: one handle for both sides of a Link, delivery receipts, and identification once a Link is up.

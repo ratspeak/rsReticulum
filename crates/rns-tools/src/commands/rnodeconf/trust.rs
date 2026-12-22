@@ -9,9 +9,9 @@ use rns_interface::rnode_admin::{self, AdminFrame};
 use rsa::pkcs8::spki::SubjectPublicKeyInfoRef;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use rsa::rand_core::OsRng;
+use rsa::sha2::{Digest, Sha256};
 use rsa::traits::PublicKeyParts;
 use rsa::{BigUint, Pss, RsaPrivateKey, RsaPublicKey};
-use sha2::{Digest, Sha256};
 
 use super::log;
 

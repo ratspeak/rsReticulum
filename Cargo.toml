@@ -24,13 +24,13 @@ rust-version = "1.89"
 # Crypto
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
-aes = { version = "0.8", features = ["zeroize"] }
-des = "0.8"
-cbc = { version = "0.1", features = ["alloc", "zeroize"] }
-hkdf = "0.12"
-hmac = "0.12"
-md-5 = "0.10"
-sha2 = "0.10"
+aes = { version = "0.9", features = ["zeroize"] }
+des = "0.9"
+cbc = { version = "0.2", features = ["alloc", "zeroize"] }
+hkdf = "0.13"
+hmac = "0.13"
+md-5 = "0.11"
+sha2 = "0.11"
 subtle = "2"
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"

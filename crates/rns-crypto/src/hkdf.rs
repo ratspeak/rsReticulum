@@ -3,7 +3,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use thiserror::Error;
 use zeroize::Zeroizing;

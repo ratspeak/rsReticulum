@@ -38,7 +38,7 @@ serde_json = { workspace = true }
 nix = { workspace = true }
 bytes = { workspace = true }
 sha2 = { workspace = true }
-rsa = "0.9"
+rsa = { version = "0.9", features = ["sha2"] }
 ureq = { version = "2", optional = true, default-features = false, features = ["tls"] }
 zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

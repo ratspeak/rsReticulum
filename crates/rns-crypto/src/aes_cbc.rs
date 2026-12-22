@@ -5,7 +5,7 @@
 
 use aes::{Aes128, Aes256};
 use alloc::vec::Vec;
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use cbc::{Decryptor, Encryptor};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -54,20 +54,14 @@ pub fn encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, AesCb
         16 => {
             let enc = Encryptor::<Aes128>::new_from_slices(key, iv)
                 .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            enc.encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
-                &mut buf,
-                plaintext.len(),
-            )
-            .map_err(|_| AesCbcError::EncryptionFailed)?;
+            enc.encrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf, plaintext.len())
+                .map_err(|_| AesCbcError::EncryptionFailed)?;
         }
         32 => {
             let enc = Encryptor::<Aes256>::new_from_slices(key, iv)
                 .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            enc.encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
-                &mut buf,
-                plaintext.len(),
-            )
-            .map_err(|_| AesCbcError::EncryptionFailed)?;
+            enc.encrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf, plaintext.len())
+                .map_err(|_| AesCbcError::EncryptionFailed)?;
         }
         n => return Err(AesCbcError::InvalidKeyLength(n)),
     }
@@ -91,13 +85,13 @@ pub fn decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, AesC
         16 => {
             let dec = Decryptor::<Aes128>::new_from_slices(key, iv)
                 .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            dec.decrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf)
+            dec.decrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf)
                 .map_err(|_| AesCbcError::DecryptionFailed)?;
         }
         32 => {
             let dec = Decryptor::<Aes256>::new_from_slices(key, iv)
                 .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            dec.decrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf)
+            dec.decrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf)
                 .map_err(|_| AesCbcError::DecryptionFailed)?;
         }
         n => return Err(AesCbcError::InvalidKeyLength(n)),
