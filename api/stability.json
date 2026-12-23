@@ -51,8 +51,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-transport.txt",
-      "itemCount": 2340,
-      "sha256": "6514aa592138ea8961d37c2f9449cdec3639e1df318a63fdf60776d4ba4dd1bd"
+      "itemCount": 2343,
+      "sha256": "5105c82464602d082d00183458108d445db249be1d7f3ca293618263a68c615c"
     },
     {
       "name": "rns-link",
@@ -87,8 +87,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-runtime.txt",
-      "itemCount": 2670,
-      "sha256": "9b39876673757939d4950e8b7c2bbc47210814f09e7cf0932c0d314622e67e77"
+      "itemCount": 2673,
+      "sha256": "815a19c657d92109c5c88ed3316f9e0671987c82bf65ba416649ad114f485935"
     },
     {
       "name": "rns-tools",
@@ -126,6 +126,9 @@
       "rns-git": [
         "pub fn rns_git::media::convert_to_webp(&[&str], &std::path::Path, core::option::Option<&std::path::Path>, &str) -> bool",
         "pub fn rns_git::media::encoder_argv(&[&str], &str) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>"
+      ],
+      "rns-transport": [
+        "pub rns_transport::messages::InterfaceEntry::announce_queue: alloc::vec::Vec<rns_transport::messages::QueuedAnnounce>"
       ]
     }
   }

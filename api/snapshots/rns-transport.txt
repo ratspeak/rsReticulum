@@ -58,6 +58,7 @@ pub fn rns_transport::actor::TransportActor::path_recovery_handle(&mut self) -> 
 #[non_exhaustive] pub struct rns_transport::actor::TransportActorOptions
 pub rns_transport::actor::TransportActorOptions::ephemeral_identity_hash: core::option::Option<[u8; 16]>
 pub rns_transport::actor::TransportActorOptions::is_foreground: core::option::Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>
+pub rns_transport::actor::TransportActorOptions::known_destinations_max: core::option::Option<usize>
 pub rns_transport::actor::TransportActorOptions::local_hops_delta: u8
 pub rns_transport::actor::TransportActorOptions::stamp_events: core::option::Option<tokio::sync::broadcast::Sender<rns_transport::stamps::StampEvent>>
 pub rns_transport::actor::TransportActorOptions::static_transport_identity: bool
@@ -1264,6 +1265,8 @@ pub rns_transport::messages::TransportQuery::GetPacketRssi
 pub rns_transport::messages::TransportQuery::GetPacketRssi::packet_hash: [u8; 32]
 pub rns_transport::messages::TransportQuery::GetPacketSnr
 pub rns_transport::messages::TransportQuery::GetPacketSnr::packet_hash: [u8; 32]
+pub rns_transport::messages::TransportQuery::GetPathEntry
+pub rns_transport::messages::TransportQuery::GetPathEntry::dest: [u8; 16]
 pub rns_transport::messages::TransportQuery::GetPathState
 pub rns_transport::messages::TransportQuery::GetPathState::dest: [u8; 16]
 pub rns_transport::messages::TransportQuery::GetPathTable
@@ -1400,7 +1403,7 @@ pub rns_transport::messages::InboundPacket::snr: core::option::Option<f32>
 pub rns_transport::messages::InterfaceEntry::accepted: bool
 pub rns_transport::messages::InterfaceEntry::announce_allowed_at: f64
 pub rns_transport::messages::InterfaceEntry::announce_cap: f64
-pub rns_transport::messages::InterfaceEntry::announce_queue: alloc::vec::Vec<rns_transport::messages::QueuedAnnounce>
+pub rns_transport::messages::InterfaceEntry::announce_queue: alloc::vec::Vec<alloc::sync::Arc<rns_transport::messages::QueuedAnnounce>>
 pub rns_transport::messages::InterfaceEntry::announce_rate_grace: core::option::Option<u32>
 pub rns_transport::messages::InterfaceEntry::announce_rate_penalty: core::option::Option<f64>
 pub rns_transport::messages::InterfaceEntry::announce_rate_target: core::option::Option<f64>

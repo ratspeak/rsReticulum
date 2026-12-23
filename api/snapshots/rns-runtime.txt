@@ -1544,6 +1544,7 @@ pub rns_runtime::prelude::InitOptions::enable_stamping: bool
 pub rns_runtime::prelude::InitOptions::enforce_stamps: bool
 pub rns_runtime::prelude::InitOptions::hashlist_maxsize: core::option::Option<usize>
 pub rns_runtime::prelude::InitOptions::keep_starting_after_interface_failure: bool
+pub rns_runtime::prelude::InitOptions::known_destinations_max: core::option::Option<usize>
 pub rns_runtime::prelude::InitOptions::read_config: rns_runtime::reticulum::ReadConfig
 pub rns_runtime::prelude::InitOptions::require_shared_instance: bool
 pub rns_runtime::prelude::InitOptions::shared_instance_type: core::option::Option<rns_runtime::reticulum::SharedInstanceType>
@@ -2002,6 +2003,7 @@ pub rns_runtime::reticulum::InitOptions::enable_stamping: bool
 pub rns_runtime::reticulum::InitOptions::enforce_stamps: bool
 pub rns_runtime::reticulum::InitOptions::hashlist_maxsize: core::option::Option<usize>
 pub rns_runtime::reticulum::InitOptions::keep_starting_after_interface_failure: bool
+pub rns_runtime::reticulum::InitOptions::known_destinations_max: core::option::Option<usize>
 pub rns_runtime::reticulum::InitOptions::read_config: rns_runtime::reticulum::ReadConfig
 pub rns_runtime::reticulum::InitOptions::require_shared_instance: bool
 pub rns_runtime::reticulum::InitOptions::shared_instance_type: core::option::Option<rns_runtime::reticulum::SharedInstanceType>
@@ -2100,6 +2102,7 @@ pub rns_runtime::reticulum::ReticulumConfig::inbound_queue_lengths: rns_transpor
 pub rns_runtime::reticulum::ReticulumConfig::ingress_overrides: rns_transport::ingress::IngressOverrides
 pub rns_runtime::reticulum::ReticulumConfig::instance_name: alloc::string::String
 pub rns_runtime::reticulum::ReticulumConfig::interface_discovery_sources: alloc::vec::Vec<[u8; 16]>
+pub rns_runtime::reticulum::ReticulumConfig::known_destinations_max: core::option::Option<usize>
 pub rns_runtime::reticulum::ReticulumConfig::link_mtu_discovery: bool
 pub rns_runtime::reticulum::ReticulumConfig::local_hops_delta: bool
 pub rns_runtime::reticulum::ReticulumConfig::log_timestamps: bool
