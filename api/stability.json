@@ -24,8 +24,8 @@
       "tier": "provisional",
       "compatibility": "reviewed-snapshot",
       "snapshot": "api/snapshots/rns-crypto.txt",
-      "itemCount": 94,
-      "sha256": "4c209368875ca6624cbdb58635b486c9fea7579c831386b60ed1a38738773387"
+      "itemCount": 95,
+      "sha256": "8c996945ddae7b63760efde011d2df3d86302f3de94a5ad982133de3e1bb427c"
     },
     {
       "name": "rns-wire",

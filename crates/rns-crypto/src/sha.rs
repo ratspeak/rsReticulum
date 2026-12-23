@@ -4,8 +4,15 @@ use sha2::{Digest, Sha256, Sha512};
 
 /// SHA-256 hash.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
+    sha256_of(&[data])
+}
+
+/// SHA-256 of `parts` one after another, without joining them.
+pub fn sha256_of(parts: &[&[u8]]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(data);
+    for part in parts {
+        hasher.update(part);
+    }
     hasher.finalize().into()
 }
 

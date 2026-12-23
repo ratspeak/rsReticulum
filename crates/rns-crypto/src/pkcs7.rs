@@ -25,11 +25,26 @@ pub enum Pkcs7Error {
 /// Block-aligned inputs are still padded — a full 0x10 block is appended,
 /// per the RFC 5652 construction.
 pub fn pad(data: &[u8]) -> Vec<u8> {
-    let pad_len = BLOCK_SIZE - (data.len() % BLOCK_SIZE);
-    let mut out = Vec::with_capacity(data.len() + pad_len);
+    let pad = padding(data.len());
+    let mut out = Vec::with_capacity(data.len() + pad.len());
     out.extend_from_slice(data);
-    out.extend(core::iter::repeat_n(pad_len as u8, pad_len));
+    out.extend_from_slice(pad);
     out
+}
+
+/// The bytes [`pad`] appends to `len` bytes.
+pub(crate) fn padding(len: usize) -> &'static [u8] {
+    static PADDINGS: [[u8; BLOCK_SIZE]; BLOCK_SIZE + 1] = {
+        let mut all = [[0; BLOCK_SIZE]; BLOCK_SIZE + 1];
+        let mut value = 0;
+        while value <= BLOCK_SIZE {
+            all[value] = [value as u8; BLOCK_SIZE];
+            value += 1;
+        }
+        all
+    };
+    let count = BLOCK_SIZE - len % BLOCK_SIZE;
+    &PADDINGS[count][..count]
 }
 
 /// Strip PKCS7 padding for a 16-byte block size.

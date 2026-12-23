@@ -321,6 +321,8 @@ impl PreparedResourceSource {
                 let mut resource = resource;
                 purpose.apply(&mut resource);
                 resource.flags.app_flag = options.app_flag;
+                // Its parts are what is sent.
+                resource.data = Vec::new();
                 let logical_hash = resource.resource_hash;
                 Ok(Some(PreparedResourceSegment {
                     transfer: OutboundTransfer::from_prebuilt(resource, rtt),
@@ -386,7 +388,7 @@ impl PreparedResourceSource {
                 resource.total_segments = *total_segments;
                 resource.original_hash = Some(*original_hash);
                 resource.advertisement_data_size = data_size.saturating_add(*metadata_wire_size);
-                let segment_data_size = resource.data.len();
+                let segment_data_size = std::mem::take(&mut resource.data).len();
                 *next_segment += 1;
 
                 Ok(Some(PreparedResourceSegment {
@@ -525,7 +527,7 @@ mod tests {
         assert_eq!(first.logical_hash, second.logical_hash);
         assert_eq!(first.transfer.resource.segment_index, 1);
         assert_eq!(second.transfer.resource.segment_index, 2);
-        assert_eq!(second.transfer.resource.data.len(), 17);
+        assert_eq!(second.segment_data_size, 17);
         assert_eq!(first.data_size, data.len());
         assert!(
             prepared

@@ -66,21 +66,21 @@ pub fn encrypt(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>, TokenError> {
     let (signing_key, encryption_key) = split_key(key)?;
 
     let iv = random_16();
-    let padded = Zeroizing::new(pkcs7::pad(plaintext));
+    let pad = pkcs7::padding(plaintext.len());
+    // One buffer from plaintext to token; wiped if an error leaves it as it was.
+    let mut token = Zeroizing::new(Vec::with_capacity(
+        plaintext.len() + pad.len() + TOKEN_OVERHEAD,
+    ));
+    token.extend_from_slice(&iv);
+    token.extend_from_slice(plaintext);
+    token.extend_from_slice(pad);
+    aes_cbc::encrypt_in_place(encryption_key, &iv, &mut token[iv.len()..])
+        .map_err(|_| TokenError::EncryptionFailed)?;
 
-    let ciphertext =
-        aes_cbc::encrypt(encryption_key, &iv, &padded).map_err(|_| TokenError::EncryptionFailed)?;
-
-    let mut signed_parts = Vec::with_capacity(16 + ciphertext.len() + 32);
-    signed_parts.extend_from_slice(&iv);
-    signed_parts.extend_from_slice(&ciphertext);
-
-    let mac = hmac_sha256(signing_key, &signed_parts);
-
-    let mut token = signed_parts;
+    let mac = hmac_sha256(signing_key, &token);
     token.extend_from_slice(&mac);
 
-    Ok(token)
+    Ok(core::mem::take(&mut *token))
 }
 
 /// Authenticate and decrypt a Token. An invalid key length returns

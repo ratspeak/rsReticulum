@@ -54,6 +54,7 @@ pub mod rns_crypto::sha
 pub fn rns_crypto::sha::full_hash(&[u8]) -> [u8; 32]
 pub fn rns_crypto::sha::name_hash(&str) -> [u8; 10]
 pub fn rns_crypto::sha::sha256(&[u8]) -> [u8; 32]
+pub fn rns_crypto::sha::sha256_of(&[&[u8]]) -> [u8; 32]
 pub fn rns_crypto::sha::sha512(&[u8]) -> [u8; 64]
 pub fn rns_crypto::sha::truncated_hash(&[u8]) -> [u8; 16]
 pub mod rns_crypto::token

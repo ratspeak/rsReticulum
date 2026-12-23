@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use rns_crypto::sha::full_hash;
+use rns_crypto::sha::{full_hash, sha256_of};
 
 use crate::compression;
 
@@ -143,18 +144,12 @@ pub fn get_map_hash(data: &[u8], random_hash: &[u8]) -> [u8; MAPHASH_LEN] {
 
 /// `SHA-256(data || random_hash)` — the advertised resource identifier.
 pub fn compute_resource_hash(data: &[u8], random_hash: &[u8]) -> [u8; 32] {
-    let mut input = Vec::with_capacity(data.len() + random_hash.len());
-    input.extend_from_slice(data);
-    input.extend_from_slice(random_hash);
-    full_hash(&input)
+    sha256_of(&[data, random_hash])
 }
 
 /// `SHA-256(data || resource_hash)` — value a valid delivery proof must reproduce.
 pub fn compute_expected_proof(data: &[u8], resource_hash: &[u8; 32]) -> [u8; 32] {
-    let mut input = Vec::with_capacity(data.len() + 32);
-    input.extend_from_slice(data);
-    input.extend_from_slice(resource_hash);
-    full_hash(&input)
+    sha256_of(&[data, resource_hash])
 }
 
 /// Decode `resource_hash(32) || msgpack([segment_index, hashmap_bytes])`.
@@ -380,25 +375,26 @@ impl OutboundResource {
                 .try_into()
                 .unwrap();
 
-        let full_data = if let Some(ref meta) = packed_metadata {
-            let mut full = Vec::with_capacity(meta.len() + data.len());
-            full.extend_from_slice(meta);
-            full.extend_from_slice(&data);
-            full
-        } else {
-            data.clone()
+        let full_data = match &packed_metadata {
+            Some(meta) => Cow::Owned([meta.as_slice(), &data].concat()),
+            None => Cow::Borrowed(data.as_slice()),
         };
+        let full_size = full_data.len();
 
-        let (processed_data, compressed) =
-            if auto_compress && full_data.len() <= compression::AUTO_COMPRESS_MAX_SIZE {
-                compression::try_compress(&full_data)
-            } else {
-                (full_data.clone(), false)
-            };
+        let smaller = auto_compress
+            .then(|| compression::compress_if_smaller(&full_data))
+            .flatten();
+        let compressed = smaller.is_some();
 
-        let mut blob = Vec::with_capacity(RANDOM_HASH_SIZE + processed_data.len());
-        blob.extend_from_slice(&random_hash);
-        blob.extend_from_slice(&processed_data);
+        let blob = [&random_hash, smaller.as_deref().unwrap_or(&full_data)].concat();
+        drop(smaller);
+
+        // Hashes are computed over plaintext (metadata + data) so a receiver
+        // can verify them against the reassembled payload regardless of
+        // whether the link session was encrypted.
+        let resource_hash = compute_resource_hash(&full_data, &random_hash);
+        let expected_proof = compute_expected_proof(&full_data, &resource_hash);
+        drop(full_data);
 
         // Encrypt after compression/padding so the link keys protect the
         // whole blob before it is chunked.
@@ -407,12 +403,6 @@ impl OutboundResource {
         } else {
             blob
         };
-
-        // Hashes are computed over plaintext (metadata + data) so a receiver
-        // can verify them against the reassembled payload regardless of
-        // whether the link session was encrypted.
-        let resource_hash = compute_resource_hash(&full_data, &random_hash);
-        let expected_proof = compute_expected_proof(&full_data, &resource_hash);
 
         let sdu = link_sdu.unwrap_or(SDU);
 
@@ -438,8 +428,6 @@ impl OutboundResource {
             // Release attempt-local copies before retrying. Holding these until
             // recursive return multiplies peak memory by the retry count.
             drop(packed_metadata);
-            drop(full_data);
-            drop(processed_data);
             drop(blob);
             drop(parts);
             drop(map_hashes);
@@ -475,7 +463,7 @@ impl OutboundResource {
             parts,
             map_hashes,
             total_size,
-            advertisement_data_size: full_data.len(),
+            advertisement_data_size: full_size,
             segment_index: 1,
             total_segments: 1,
             request_id: None,
@@ -739,20 +727,25 @@ impl InboundResource {
             stream.extend_from_slice(part.as_ref().ok_or(ResourceError::Incomplete)?);
         }
 
-        let stream = if let Some(ref dec) = decrypt_fn {
+        let mut stream = if let Some(ref dec) = decrypt_fn {
             dec(&stream)?
         } else {
             stream
         };
+        // Still received, for the progress they count towards; their bytes are
+        // in `stream` now.
+        for part in self.parts.iter_mut().flatten() {
+            *part = Vec::new();
+        }
 
         if stream.len() < RANDOM_HASH_SIZE {
             self.state = ResourceState::Corrupt;
             return Err(ResourceError::Corrupt);
         }
-        let data = &stream[RANDOM_HASH_SIZE..];
+        stream.drain(..RANDOM_HASH_SIZE);
 
-        let final_data = if self.flags.compressed {
-            match compression::bz2_decompress(data, MAX_EFFICIENT_SIZE) {
+        let mut final_data = if self.flags.compressed {
+            match compression::bz2_decompress(&stream, MAX_EFFICIENT_SIZE) {
                 Ok(decompressed) => decompressed,
                 Err(error) => {
                     self.state = ResourceState::Corrupt;
@@ -765,8 +758,9 @@ impl InboundResource {
                 }
             }
         } else {
-            data.to_vec()
+            std::mem::take(&mut stream)
         };
+        drop(stream);
 
         let calculated_hash = compute_resource_hash(&final_data, &self.random_hash);
         if calculated_hash != self.resource_hash {
@@ -793,7 +787,8 @@ impl InboundResource {
                 });
             }
             self.metadata = Some(final_data[3..3 + metadata_size].to_vec());
-            final_data[3 + metadata_size..].to_vec()
+            final_data.drain(..3 + metadata_size);
+            final_data
         } else {
             final_data
         };
@@ -2769,30 +2764,21 @@ impl InboundTransfer {
     /// header + payload), matching Python `Resource.assemble` and
     /// `Resource.prove`: `self.data` retains the metadata-inclusive bytes
     /// until proof generation. `assemble()` strips metadata from the value it
-    /// returns to callers, so we reconstruct the pre-strip bytes here
-    /// before hashing.
+    /// returns to callers, so its header is hashed ahead of them here.
     pub fn complete(
         &mut self,
         decrypt_fn: Option<&ResourceDecryptor<'_>>,
     ) -> Result<(Vec<u8>, Vec<u8>), ResourceError> {
         let data = self.resource.assemble(decrypt_fn)?;
-        let proof_input: Vec<u8> = if self.resource.flags.has_metadata {
-            if let Some(ref meta) = self.resource.metadata {
-                let mut full = Vec::with_capacity(3 + meta.len() + data.len());
-                let len = meta.len();
-                full.push(((len >> 16) & 0xFF) as u8);
-                full.push(((len >> 8) & 0xFF) as u8);
-                full.push((len & 0xFF) as u8);
-                full.extend_from_slice(meta);
-                full.extend_from_slice(&data);
-                full
-            } else {
-                data.clone()
+        let resource = &self.resource;
+        let proof = match &resource.metadata {
+            Some(meta) if resource.flags.has_metadata => {
+                let len = (meta.len() as u32).to_be_bytes();
+                let expected = sha256_of(&[&len[1..], meta, &data, &resource.resource_hash]);
+                [resource.resource_hash, expected].concat()
             }
-        } else {
-            data.clone()
+            _ => resource.generate_proof(&data),
         };
-        let proof = self.resource.generate_proof(&proof_input);
         Ok((data, proof))
     }
 

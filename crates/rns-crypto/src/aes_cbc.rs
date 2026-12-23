@@ -41,31 +41,33 @@ pub enum AesCbcError {
 /// AES-CBC encrypt. Caller pads; `plaintext.len()` must be a non-zero
 /// multiple of 16. IV must be 16 bytes.
 pub fn encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, AesCbcError> {
+    // Wiped if an error leaves this plaintext copy unencrypted.
+    let mut buf = Zeroizing::new(plaintext.to_vec());
+    encrypt_in_place(key, iv, &mut buf)?;
+    Ok(core::mem::take(&mut *buf))
+}
+
+/// [`encrypt`] of `buf` where it is; an error leaves it as it was.
+pub(crate) fn encrypt_in_place(key: &[u8], iv: &[u8], buf: &mut [u8]) -> Result<(), AesCbcError> {
     if iv.len() != AES_BLOCK_SIZE {
         return Err(AesCbcError::InvalidIvLength(iv.len()));
     }
-    if !is_nonzero_block_aligned(plaintext.len()) {
+    let len = buf.len();
+    if !is_nonzero_block_aligned(len) {
         return Err(AesCbcError::NotBlockAligned);
     }
-
-    // Wiped if an error leaves this plaintext copy unencrypted.
-    let mut buf = Zeroizing::new(plaintext.to_vec());
     match key.len() {
-        16 => {
-            let enc = Encryptor::<Aes128>::new_from_slices(key, iv)
-                .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            enc.encrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf, plaintext.len())
-                .map_err(|_| AesCbcError::EncryptionFailed)?;
-        }
-        32 => {
-            let enc = Encryptor::<Aes256>::new_from_slices(key, iv)
-                .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?;
-            enc.encrypt_padded::<cbc::cipher::block_padding::NoPadding>(&mut buf, plaintext.len())
-                .map_err(|_| AesCbcError::EncryptionFailed)?;
-        }
+        16 => Encryptor::<Aes128>::new_from_slices(key, iv)
+            .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?
+            .encrypt_padded::<cbc::cipher::block_padding::NoPadding>(buf, len)
+            .map(drop),
+        32 => Encryptor::<Aes256>::new_from_slices(key, iv)
+            .map_err(|_| AesCbcError::InvalidKeyLength(key.len()))?
+            .encrypt_padded::<cbc::cipher::block_padding::NoPadding>(buf, len)
+            .map(drop),
         n => return Err(AesCbcError::InvalidKeyLength(n)),
     }
-    Ok(core::mem::take(&mut *buf))
+    .map_err(|_| AesCbcError::EncryptionFailed)
 }
 
 /// AES-CBC decrypt without checking authentication or removing padding.

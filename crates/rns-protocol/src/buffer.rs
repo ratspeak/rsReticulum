@@ -176,7 +176,7 @@ impl StreamWriter {
             if segment_len <= 32 {
                 break;
             }
-            if let Ok(compressed) = bz2_compress_best(&chunk[..segment_len])
+            if let Ok(compressed) = crate::compression::bz2_compress(&chunk[..segment_len])
                 && compressed.len() < self.max_data_len
                 && compressed.len() < segment_len
             {
@@ -208,14 +208,6 @@ impl StreamWriter {
     pub fn is_closed(&self) -> bool {
         self.closed
     }
-}
-
-/// Python `bz2.compress` defaults to compresslevel 9.
-fn bz2_compress_best(data: &[u8]) -> std::io::Result<Vec<u8>> {
-    use std::io::Write;
-    let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
-    encoder.write_all(data)?;
-    encoder.finish()
 }
 
 /// EOF frame handed back by [`StreamWriter::close`]. Must be sent only after
