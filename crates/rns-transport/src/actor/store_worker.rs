@@ -664,7 +664,7 @@ impl AnnouncePending {
         self.flushes += 1;
         let flush = self.flushes;
         let rows = self.rows.values().cloned().collect();
-        for (hash, row) in self.rows.drain() {
+        for (hash, row) in std::mem::take(&mut self.rows) {
             self.in_flight.insert(hash, (flush, row));
         }
         (flush, rows)
@@ -673,6 +673,7 @@ impl AnnouncePending {
     /// The rows of `flush` are stored.
     fn confirm(&mut self, flush: u64) {
         self.in_flight.retain(|_, (sent, _)| *sent != flush);
+        crate::room::release(&mut self.in_flight);
     }
 
     /// Re-queues the rows of a flush that was not written. A row stored or sent

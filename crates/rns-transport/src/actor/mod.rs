@@ -253,6 +253,8 @@ pub struct TransportActor {
     /// Default false; configure before identity policy is applied by
     /// `SetTransportIdentity` or `SetTransportEnabled`.
     pub(crate) static_transport_identity: bool,
+    /// [`TransportActorOptions::known_destinations_max`].
+    known_destinations_max: Option<usize>,
     /// Replacement hop byte for eligible locally originated egress; zero disables
     /// it. The actor stores this byte without choosing or validating a random
     /// range. Not every packet or interface is eligible for replacement.
@@ -594,6 +596,7 @@ impl TransportActor {
             internal_identity_hash: None,
             ephemeral_identity_hash: options.ephemeral_identity_hash,
             static_transport_identity: options.static_transport_identity,
+            known_destinations_max: options.known_destinations_max,
             local_hops_delta: options.local_hops_delta,
             blackhole_sources: Vec::new(),
             stamp_policy: crate::stamps::StampPolicy::default(),
@@ -2331,9 +2334,12 @@ impl TransportActor {
         let emitted = announce_emitted_from_raw(raw);
         let local = self.local_destinations.contains(&destination_hash);
         let now = now_f64();
-        // One copy at the boundary; per-interface queue entries clone the
-        // shared Arc for free.
-        let shared = Bytes::copy_from_slice(raw);
+        let shared = std::sync::Arc::new(crate::messages::QueuedAnnounce {
+            destination_hash,
+            time: now,
+            hops,
+            raw: Bytes::copy_from_slice(raw),
+        });
 
         let ids: Vec<InterfaceId> = self
             .interfaces
@@ -2386,19 +2392,12 @@ impl TransportActor {
                     .is_some_and(|(new, old)| new > old)
                 {
                     self.announce_pressure.coalesced += 1;
-                    existing.time = now;
-                    existing.hops = hops;
-                    existing.raw = shared.clone();
+                    *existing = shared.clone();
                 }
                 continue;
             }
             self.announce_pressure.queued += 1;
-            entry.announce_queue.push(crate::messages::QueuedAnnounce {
-                destination_hash,
-                time: now,
-                hops,
-                raw: shared.clone(),
-            });
+            entry.announce_queue.push(shared.clone());
             let allowed_at = entry.announce_allowed_at;
             self.wake_for_announce_at(allowed_at);
         }
@@ -2535,7 +2534,7 @@ impl TransportActor {
             loop {
                 let next = match self.interfaces.get_mut(&iface_id) {
                     Some(entry) if !entry.announce_queue.is_empty() && entry.direction.outbound => {
-                        Some(entry.announce_queue.remove(0).raw)
+                        Some(entry.announce_queue.remove(0).raw.clone())
                     }
                     _ => None,
                 };
@@ -8096,18 +8095,22 @@ mod tests {
         let (mut actor, _tx) = TransportActor::new();
         let (mut entry, _rx) = make_test_interface("iface1");
         // Add stale announce queue entries
-        entry.announce_queue.push(crate::messages::QueuedAnnounce {
-            destination_hash: [0x01; 16],
-            time: 0.0, // Very old
-            hops: 1,
-            raw: Bytes::from_static(&[0u8; 32]),
-        });
-        entry.announce_queue.push(crate::messages::QueuedAnnounce {
-            destination_hash: [0x02; 16],
-            time: now_f64(), // Fresh
-            hops: 1,
-            raw: Bytes::from_static(&[0u8; 32]),
-        });
+        entry
+            .announce_queue
+            .push(std::sync::Arc::new(crate::messages::QueuedAnnounce {
+                destination_hash: [0x01; 16],
+                time: 0.0, // Very old
+                hops: 1,
+                raw: Bytes::from_static(&[0u8; 32]),
+            }));
+        entry
+            .announce_queue
+            .push(std::sync::Arc::new(crate::messages::QueuedAnnounce {
+                destination_hash: [0x02; 16],
+                time: now_f64(), // Fresh
+                hops: 1,
+                raw: Bytes::from_static(&[0u8; 32]),
+            }));
         actor.interfaces.insert(1, entry);
 
         // Cull at current time
@@ -11193,6 +11196,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_path_entry_is_the_tables_own_row_or_none() {
+        let (mut actor, _tx) = TransportActor::new();
+        actor.interfaces.insert(1, make_test_interface("near").0);
+        for byte in [0x41, 0x42] {
+            actor.path_table.insert(
+                [byte; 16],
+                crate::path_table::PathEntry::new(None, 2, 1, InterfaceMode::Full),
+            );
+        }
+        actor.path_table.get_mut(&[0x42; 16]).unwrap().expires = 1.0;
+        let mut rows = |query| match actor.handle_query(query) {
+            TransportQueryResponse::PathTable(rows) => rows,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        let table = rows(TransportQuery::GetPathTable);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[0].interface, "near");
+        assert_eq!(
+            rows(TransportQuery::GetPathEntry { dest: [0x41; 16] }),
+            table
+        );
+        assert!(rows(TransportQuery::GetPathEntry { dest: [0x42; 16] }).is_empty());
+        assert!(rows(TransportQuery::GetPathEntry { dest: [0x43; 16] }).is_empty());
+    }
+
     /// Python 1.3.8 Transport.py: next_hop/next_hop_interface fall
     /// back to the transport identity / shared-instance interface for
     /// instance-local destinations.
@@ -11917,12 +11946,14 @@ mod tests {
         requestor.mode = InterfaceMode::Gateway;
         actor.interfaces.insert(1, requestor);
         let (mut queued, mut queued_rx) = make_test_interface("queued");
-        queued.announce_queue.push(crate::messages::QueuedAnnounce {
-            destination_hash: [0xAA; 16],
-            time: now_f64(),
-            hops: 1,
-            raw: Bytes::from_static(&[0x01, 0x02]),
-        });
+        queued
+            .announce_queue
+            .push(std::sync::Arc::new(crate::messages::QueuedAnnounce {
+                destination_hash: [0xAA; 16],
+                time: now_f64(),
+                hops: 1,
+                raw: Bytes::from_static(&[0x01, 0x02]),
+            }));
         actor.interfaces.insert(2, queued);
         let (mut capped, mut capped_rx) = make_test_interface("capped");
         capped.announce_allowed_at = now_f64() + 60.0;

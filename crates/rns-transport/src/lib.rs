@@ -62,6 +62,7 @@ pub mod persistence;
 pub mod pr_stamper;
 pub(crate) mod rate_limit;
 pub(crate) mod reverse_table;
+mod room;
 pub mod stamps;
 pub mod store;
 pub mod tunnel;

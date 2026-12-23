@@ -108,12 +108,14 @@ pub(crate) fn scheduled_actor_with_backlog(
         if index == 0 {
             first = raw.clone();
         }
-        entry.announce_queue.push(QueuedAnnounce {
-            destination_hash: dest,
-            time: oldest + index as f64 * 1e-3,
-            hops: 1,
-            raw,
-        });
+        entry
+            .announce_queue
+            .push(std::sync::Arc::new(QueuedAnnounce {
+                destination_hash: dest,
+                time: oldest + index as f64 * 1e-3,
+                hops: 1,
+                raw,
+            }));
         control
             .try_send(
                 rns_transport::messages::TransportMessage::RegisterDestination {

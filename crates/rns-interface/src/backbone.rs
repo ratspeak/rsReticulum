@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use crate::hdlc;
+use crate::shared_read::read_with;
 use crate::socket_tuning::set_keepalive_tuned;
 use crate::tcp::{ConnectDiagnostics, ConnectError};
 use crate::traits::{
@@ -477,17 +478,15 @@ async fn backbone_read_loop(
         rns_wire::constants::HEADER_MINSIZE,
         Some(hw_mtu + ifac_size),
     );
-    // Large buffer to amortise syscalls.
-    let mut buf = vec![0u8; 65536];
     let mut ended = ConnectError::ClosedByPeer;
     loop {
-        match reader.read(&mut buf).await {
-            Ok(0) => {
+        match read_with(&mut reader, |bytes| deframer.feed(bytes)).await {
+            Ok(None) => {
                 tracing::info!(interface_id, "backbone read: EOF");
                 break;
             }
-            Ok(n) => {
-                for frame in deframer.feed(&buf[..n]) {
+            Ok(Some(frames)) => {
+                for frame in frames {
                     if frame.is_empty() {
                         continue;
                     }
@@ -1180,6 +1179,7 @@ pub async fn spawn_backbone_client_observed(
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::io::AsyncReadExt;
 
     /// Replays the stub scenarios of the upstream `_dp_ec_evaluate` golden
     /// (RNS 1.6.0); expectations are its output.

@@ -14,6 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::hdlc;
+use crate::shared_read::read_with;
 use crate::traits::{
     ByteCounter, ClientCountGuard, InterfaceDirection, InterfaceHandle, InterfaceId, InterfaceMode,
     handoff_accepted_interface,
@@ -352,7 +353,6 @@ async fn accepted_read_loop(
     rxb: ByteCounter,
     pause: Option<Arc<ClientSleepPause>>,
 ) {
-    let mut buf = [0u8; 8192];
     let mut deframer = hdlc::HdlcDeframer::with_limits(
         LOCAL_HW_MTU,
         rns_wire::constants::HEADER_MINSIZE,
@@ -360,16 +360,16 @@ async fn accepted_read_loop(
     );
 
     loop {
-        match reader.read(&mut buf).await {
-            Ok(0) => {
+        match read_with(&mut reader, |bytes| deframer.feed(bytes)).await {
+            Ok(None) => {
                 tracing::info!(interface_id, "local read: EOF");
                 break;
             }
-            Ok(n) => {
+            Ok(Some(frames)) => {
                 if let Some(pause) = &pause {
                     pause.refresh();
                 }
-                for frame in deframer.feed(&buf[..n]) {
+                for frame in frames {
                     if frame.is_empty() {
                         continue;
                     }

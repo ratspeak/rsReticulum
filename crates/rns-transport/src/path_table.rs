@@ -292,6 +292,8 @@ impl PathTable {
             }
             self.states.remove(hash.as_bytes());
         }
+        crate::room::release(&mut self.entries);
+        crate::room::release(&mut self.states);
         (removed, unused_count)
     }
 

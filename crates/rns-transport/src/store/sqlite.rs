@@ -67,8 +67,14 @@ const ANNOUNCE_UPSERT_SQL: &str = "INSERT INTO cached_announces VALUES (?,?,?,?)
 /// `RNS/Storage.py` keeps; stores run on a worker thread, never the transport actor.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn with_busy_timeout(conn: Connection) -> Result<Connection, StoreError> {
+/// Page cache per connection, in KiB. SQLite's default lets each of the four
+/// grow to 2 MiB, for stores read one row at a time.
+const WRITER_CACHE_KIB: i64 = 1024;
+const READER_CACHE_KIB: i64 = 256;
+
+fn configured(conn: Connection, cache_kib: i64) -> Result<Connection, StoreError> {
     db(conn.busy_timeout(BUSY_TIMEOUT))?;
+    db(conn.pragma_update(None, "cache_size", -cache_kib))?;
     Ok(conn)
 }
 
@@ -141,7 +147,7 @@ fn open_rw_checked(
     schema: &str,
     rebuild: Option<&str>,
 ) -> Result<Connection, StoreError> {
-    let conn = with_busy_timeout(db(Connection::open(path))?)?;
+    let conn = configured(db(Connection::open(path))?, WRITER_CACHE_KIB)?;
     let version = |conn: &Connection| -> Result<i64, StoreError> {
         db(conn.pragma_query_value(None, "user_version", |r| r.get(0)))
     };
@@ -312,12 +318,15 @@ impl SqliteKnownDestinations {
     /// Opens an existing file read-only. Nothing is created or altered.
     pub fn open_ro(path: &Path) -> Result<Self, StoreError> {
         let uri = format!("file:{}?mode=ro", uri_path(path)?);
-        let conn = with_busy_timeout(db(Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ))?)?;
+        let conn = configured(
+            db(Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ))?,
+            READER_CACHE_KIB,
+        )?;
         Ok(Self {
             conn,
             read_only: true,
@@ -594,12 +603,15 @@ impl SqliteAnnounceCache {
     /// database is not created or altered.
     pub fn open_ro(path: &Path) -> Result<Self, StoreError> {
         let uri = format!("file:{}?mode=ro", uri_path(path)?);
-        let conn = with_busy_timeout(db(Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ))?)?;
+        let conn = configured(
+            db(Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ))?,
+            READER_CACHE_KIB,
+        )?;
         Ok(Self { conn })
     }
 }

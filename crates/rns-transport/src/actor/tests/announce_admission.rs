@@ -33,6 +33,45 @@ fn announce_queue_full_send_consumes_entry_and_counts_it() {
     assert!(rx.try_recv().is_err());
 }
 
+/// Every peer's queue shares one copy of an announce, and a drained queue
+/// gives its room back: a node with thousands of peers holds one per peer.
+#[test]
+fn announce_queues_share_announces_and_shrink_once_drained() {
+    let (mut actor, _) = TransportActor::new();
+    let mut receivers = Vec::new();
+    for id in 1..=2 {
+        let (mut entry, rx) = limited();
+        entry.announce_allowed_at = f64::MAX;
+        actor.interfaces.insert(id, entry);
+        receivers.push(rx);
+    }
+    let (raw, _) = make_valid_announce("admission.shared", 1);
+    for index in 0..1000u32 {
+        let mut raw = raw.to_vec();
+        raw[2..6].copy_from_slice(&index.to_be_bytes());
+        actor
+            .local_destinations
+            .insert(raw[2..18].try_into().unwrap());
+        actor.broadcast_announce_on_interfaces(&raw, None);
+    }
+    let queue = |actor: &TransportActor, id| actor.interfaces[&id].announce_queue.clone();
+    let (first, second) = (queue(&actor, 1), queue(&actor, 2));
+    assert_eq!(first.len(), 1000);
+    assert!(
+        first
+            .iter()
+            .zip(&second)
+            .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+    );
+
+    let entry = actor.interfaces.get_mut(&1).unwrap();
+    entry.announce_queue.truncate(3);
+    actor.cull_announce_queues(now_f64());
+    assert_eq!(actor.interfaces[&1].announce_queue.len(), 3);
+    assert!(actor.interfaces[&1].announce_queue.capacity() < 64);
+    assert!(actor.interfaces[&2].announce_queue.capacity() >= 1000);
+}
+
 #[tokio::test(start_paused = true)]
 async fn announce_admission_partial_targets_keep_exact_wire_without_replay() {
     let (mut actor, _) = TransportActor::new();

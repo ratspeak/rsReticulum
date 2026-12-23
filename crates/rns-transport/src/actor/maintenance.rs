@@ -209,6 +209,7 @@ impl TransportActor {
             self.cleanup_known_destinations(now);
             self.last_known_destinations_clean = now;
         }
+        self.limit_known_destinations();
 
         // Cached-announce clean. Outside the startup_complete gate, as Python's
         // jobs thread runs it unconditionally; storage init defers the first one.
@@ -548,12 +549,13 @@ impl TransportActor {
             return false;
         }
 
-        let raw = entry.announce_queue.remove(idx).raw;
+        let queued = entry.announce_queue.remove(idx);
+        let raw = &queued.raw;
         // `announce_allowed_at = now + wait_time` (Interface.py): the full
         // wait from this send, never a slot carried over from the last one.
         entry.announce_allowed_at = now + announce_wait_time(entry, raw.len());
 
-        self.send_queued_announce(iface_id, &raw);
+        self.send_queued_announce(iface_id, raw);
         false
     }
 
@@ -634,6 +636,50 @@ impl TransportActor {
         }
     }
 
+    /// Holds `recent_announces` to `known_destinations_max`, an eighth below it
+    /// once over. Destinations a hop away go last, so announces from a large
+    /// network do not push out the ones nearby.
+    pub(super) fn limit_known_destinations(&mut self) {
+        let Some(max) = self.known_destinations_max else {
+            return;
+        };
+        if self.recent_announces.len() <= max {
+            return;
+        }
+        let excess = self.recent_announces.len() - (max - max / 8);
+        let mut unused: Vec<(bool, f64, [u8; 16])> = self
+            .recent_announces
+            .values()
+            .filter(|a| {
+                !a.retained
+                    && a.last_used.is_none()
+                    && !self.local_destinations.contains(&a.dest_hash)
+                    && !self.path_waiters.contains_key(&a.dest_hash)
+                    && self
+                        .path_table
+                        .get(&a.dest_hash)
+                        .is_none_or(|path| path.used == 0.0)
+            })
+            .map(|a| (a.hops <= 1, a.timestamp, a.dest_hash))
+            .collect();
+        unused.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        unused.truncate(excess);
+        for (_, _, hash) in &unused {
+            self.recent_announces.remove(hash);
+            self.path_table.remove(hash);
+            self.kd.pending.mark_deleted(*hash);
+        }
+        if !unused.is_empty() {
+            self.state_dirty = true;
+            debug!(
+                removed = unused.len(),
+                remaining = self.recent_announces.len(),
+                max,
+                "dropped unused destinations past the limit"
+            );
+        }
+    }
+
     /// Sweep `recent_announces`, mirroring Python
     /// `Identity.clean_known_destinations`: retained + pathed entries are
     /// kept; a pathless entry is stale when never used and announced more than
@@ -687,6 +733,8 @@ impl TransportActor {
             );
         }
 
+        crate::room::release(&mut self.recent_announces);
+
         // Identity.clean_known_destinations: expire stored ratchets, evict them
         // from memory, then flush.
         let cutoff = now - rns_wire::constants::RATCHET_EXPIRY as f64;
@@ -710,14 +758,17 @@ impl TransportActor {
         }
     }
 
-    /// Drop queued announces older than QUEUED_ANNOUNCE_LIFE.
+    /// Drop queued announces older than QUEUED_ANNOUNCE_LIFE, and the room a
+    /// drained queue no longer needs.
     pub(super) fn cull_announce_queues(&mut self, now: f64) {
         for iface in self.interfaces.values_mut() {
             let before = iface.announce_queue.len();
             iface
                 .announce_queue
                 .retain(|entry| now - entry.time < QUEUED_ANNOUNCE_LIFE);
-            self.announce_pressure.expired += (before - iface.announce_queue.len()) as u64;
+            let queued = iface.announce_queue.len();
+            self.announce_pressure.expired += (before - queued) as u64;
+            crate::room::release_queue(&mut iface.announce_queue);
         }
     }
 
@@ -773,6 +824,44 @@ mod cleanup_tests {
 
     fn insert_used_entry(actor: &mut TransportActor, hash: u8, timestamp: f64, last_used: f64) {
         insert_entry_with_last_used(actor, hash, timestamp, false, Some(last_used));
+    }
+
+    #[test]
+    fn a_limit_drops_unused_destinations_oldest_first_and_keeps_the_rest() {
+        let (mut actor, _tx) = TransportActor::new();
+        actor.known_destinations_max = Some(16);
+        for hash in 0..40u8 {
+            insert_entry(&mut actor, hash, f64::from(hash), false);
+            actor.recent_announces.get_mut(&[hash; 16]).unwrap().hops = 3;
+            actor.path_table.insert(
+                [hash; 16],
+                crate::path_table::PathEntry::new(None, 3, 1, InterfaceMode::Full),
+            );
+        }
+        actor.recent_announces.get_mut(&[0; 16]).unwrap().retained = true;
+        actor.recent_announces.get_mut(&[1; 16]).unwrap().last_used = Some(5.0);
+        actor.recent_announces.get_mut(&[2; 16]).unwrap().hops = 1;
+        assert!(
+            actor
+                .path_table
+                .mark_responsive(&[3; 16], InterfaceMode::Full)
+        );
+        actor.limit_known_destinations();
+        let mut kept: Vec<u8> = actor.recent_announces.keys().map(|hash| hash[0]).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [vec![0, 1, 2, 3], (30..40).collect()].concat());
+        assert!(!actor.path_table.has_path(&[4; 16]));
+        assert!(actor.path_table.has_path(&[39; 16]));
+    }
+
+    #[test]
+    fn without_a_limit_a_burst_is_kept() {
+        let (mut actor, _tx) = TransportActor::new();
+        for hash in 0..40u8 {
+            insert_entry(&mut actor, hash, 0.0, false);
+        }
+        actor.limit_known_destinations();
+        assert_eq!(actor.recent_announces.len(), 40);
     }
 
     #[test]

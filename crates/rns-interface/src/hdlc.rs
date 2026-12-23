@@ -14,8 +14,7 @@ pub const ESC_MASK: u8 = 0x20;
 /// Default MTU of [`HdlcDeframer::new`]; partial frames are bounded at twice this.
 const DEFAULT_MTU: usize = 262144;
 
-/// Pre-allocated capacity for the deframer accumulator. Covers typical HW_MTUs
-/// with headroom; larger frames grow the Vec normally.
+/// Most capacity a deframer keeps between frames.
 const DEFRAME_BUF_CAPACITY: usize = 2048;
 
 /// Append the escape-encoded form of `data` to `out`. No allocation is needed
@@ -109,10 +108,9 @@ pub fn frame(data: &[u8]) -> Vec<u8> {
 /// length is above `min_frame_len` and at most `max_frame_len`, and an
 /// unterminated partial frame longer than twice the MTU is dropped.
 pub struct HdlcDeframer {
+    /// The start of a frame whose end has not arrived.
     buffer: Vec<u8>,
     in_frame: bool,
-    /// Reusable scratch for unescape output to avoid per-frame allocation.
-    unescape_scratch: Vec<u8>,
     /// Bytes before the opening flag that upstream keeps in its buffer.
     lead: usize,
     mtu: usize,
@@ -129,9 +127,8 @@ impl HdlcDeframer {
     /// Equivalent to `ReceiveBuffer(mtu, min_frame_len, max_frame_len)`.
     pub fn with_limits(mtu: usize, min_frame_len: usize, max_frame_len: Option<usize>) -> Self {
         Self {
-            buffer: Vec::with_capacity(DEFRAME_BUF_CAPACITY),
+            buffer: Vec::new(),
             in_frame: false,
-            unescape_scratch: Vec::with_capacity(DEFRAME_BUF_CAPACITY),
             lead: 0,
             mtu,
             min_frame_len,
@@ -152,8 +149,16 @@ impl HdlcDeframer {
                 Some(rel) => {
                     let hit = i + rel;
                     if self.in_frame {
-                        self.buffer.extend_from_slice(&data[i..hit]);
-                        self.finish_frame(&mut frames);
+                        if self.buffer.is_empty() {
+                            self.finish_frame(&data[i..hit], &mut frames);
+                        } else {
+                            let mut escaped = std::mem::take(&mut self.buffer);
+                            escaped.extend_from_slice(&data[i..hit]);
+                            self.finish_frame(&escaped, &mut frames);
+                            escaped.clear();
+                            escaped.shrink_to(DEFRAME_BUF_CAPACITY);
+                            self.buffer = escaped;
+                        }
                         self.lead = 0;
                     } else {
                         self.lead = hit - i;
@@ -175,24 +180,20 @@ impl HdlcDeframer {
         frames
     }
 
-    fn finish_frame(&mut self, frames: &mut Vec<Vec<u8>>) {
-        if !self.buffer.is_empty() {
-            self.unescape_scratch.clear();
-            unescape_into(&self.buffer, &mut self.unescape_scratch);
-            let len = self.unescape_scratch.len();
-            if len > self.min_frame_len && self.max_frame_len.is_none_or(|max| len <= max) {
-                frames.push(std::mem::replace(
-                    &mut self.unescape_scratch,
-                    Vec::with_capacity(DEFRAME_BUF_CAPACITY),
-                ));
-            } else if len > 0 {
-                tracing::debug!(
-                    frame_len = len,
-                    "invalid HDLC frame received, dropping frame"
-                );
-            }
+    fn finish_frame(&self, escaped: &[u8], frames: &mut Vec<Vec<u8>>) {
+        if escaped.is_empty() {
+            return;
         }
-        self.buffer.clear();
+        let frame = unescape(escaped);
+        let len = frame.len();
+        if len > self.min_frame_len && self.max_frame_len.is_none_or(|max| len <= max) {
+            frames.push(frame);
+        } else if len > 0 {
+            tracing::debug!(
+                frame_len = len,
+                "invalid HDLC frame received, dropping frame"
+            );
+        }
     }
 
     pub fn reset(&mut self) {
@@ -224,7 +225,7 @@ pub struct HdlcByteDeframer {
 impl HdlcByteDeframer {
     pub fn new(hw_mtu: usize) -> Self {
         Self {
-            buffer: Vec::with_capacity(DEFRAME_BUF_CAPACITY.min(hw_mtu)),
+            buffer: Vec::new(),
             in_frame: false,
             escape: false,
             held: 0,
@@ -314,6 +315,22 @@ mod tests {
         let data = vec![ESC];
         let escaped = escape(&data);
         assert_eq!(escaped, vec![ESC, ESC ^ ESC_MASK]);
+    }
+
+    #[test]
+    fn a_deframer_keeps_no_room_between_frames() {
+        let mut deframer = HdlcDeframer::new();
+        let packet = [0x11; 221];
+        let frames = deframer.feed(&frame(&packet));
+        assert_eq!(frames, [packet]);
+        assert!(frames[0].capacity() < 2 * packet.len());
+        assert_eq!(deframer.buffer.capacity(), 0);
+
+        let large = frame(&vec![0x22; 100_000]);
+        let (start, end) = large.split_at(60_000);
+        assert!(deframer.feed(start).is_empty());
+        assert_eq!(deframer.feed(end)[0].len(), 100_000);
+        assert!(deframer.buffer.capacity() <= DEFRAME_BUF_CAPACITY);
     }
 
     #[test]

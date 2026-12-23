@@ -13,6 +13,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 use crate::hdlc;
+use crate::shared_read::read_with;
 use crate::traits::{
     ByteCounter, InterfaceDirection, InterfaceHandle, InterfaceId, InterfaceMode, TunnelIdentity,
     handoff_accepted_interface, open_client_connection,
@@ -1163,7 +1164,6 @@ async fn i2p_read_loop(
     last_read: &std::sync::Mutex<tokio::time::Instant>,
 ) {
     let mut deframer = hdlc::HdlcByteDeframer::new(HW_MTU as usize);
-    let mut buf = [0u8; 4096];
 
     if !initial_data.is_empty() {
         for frame in deframer.feed(initial_data) {
@@ -1187,14 +1187,14 @@ async fn i2p_read_loop(
     }
 
     loop {
-        match reader.read(&mut buf).await {
-            Ok(0) => {
+        match read_with(&mut reader, |bytes| deframer.feed(bytes)).await {
+            Ok(None) => {
                 tracing::info!(interface_id, "I2P read: EOF");
                 break;
             }
-            Ok(n) => {
+            Ok(Some(frames)) => {
                 *last_read.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
-                for frame in deframer.feed(&buf[..n]) {
+                for frame in frames {
                     if frame.is_empty() {
                         continue;
                     }

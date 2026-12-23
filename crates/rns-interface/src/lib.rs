@@ -56,6 +56,7 @@ pub mod rnode_protocol;
 pub mod serial;
 #[cfg(feature = "serial")]
 mod serial_io;
+mod shared_read;
 pub mod socket_tuning;
 pub mod tcp;
 pub mod traits;

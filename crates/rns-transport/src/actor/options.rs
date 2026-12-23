@@ -35,4 +35,9 @@ pub struct TransportActorOptions {
     pub ephemeral_identity_hash: Option<[u8; 16]>,
     /// Where path request stamp generation is reported.
     pub stamp_events: Option<tokio::sync::broadcast::Sender<crate::stamps::StampEvent>>,
+    /// Destinations to remember at most, for a host with a memory budget. Past
+    /// it the ones never used and not retained go, oldest announce first, with
+    /// their paths; a path request brings one back. `None` leaves it to
+    /// upstream's linger times.
+    pub known_destinations_max: Option<usize>,
 }

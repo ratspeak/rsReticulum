@@ -407,7 +407,7 @@ pub struct InterfaceEntry {
     pub ingress: IngressController,
     /// Announces awaiting bandwidth-capped retransmission. Drained in
     /// hop-priority order (lowest hops first, oldest among ties).
-    pub announce_queue: Vec<QueuedAnnounce>,
+    pub announce_queue: Vec<Arc<QueuedAnnounce>>,
     /// Driver-supplied multipoint metadata. The current actor allows same-interface
     /// announce relay for ordinary network roles independently of this flag;
     /// setting it does not install a driver-level loop filter.
@@ -650,7 +650,8 @@ impl InterfaceEntry {
     }
 }
 
-/// Announce queued for bandwidth-capped retransmission on an interface.
+/// Announce queued for bandwidth-capped retransmission, shared by the
+/// interfaces it waits on.
 #[derive(Debug, Clone)]
 pub struct QueuedAnnounce {
     pub destination_hash: [u8; 16],
@@ -1093,6 +1094,11 @@ pub enum DetachReason {
 pub enum TransportQuery {
     /// Return currently non-expired paths; presence is not proof of reachability.
     GetPathTable,
+    /// The path to one destination as [`Self::GetPathTable`] lists it: a table
+    /// of one entry, or none.
+    GetPathEntry {
+        dest: [u8; 16],
+    },
     /// Read metadata, counters and optional synchronous driver inspection.
     /// Missing counters report zero; absent online state reports true. Rate fields
     /// are currently zero placeholders, not measured throughput.

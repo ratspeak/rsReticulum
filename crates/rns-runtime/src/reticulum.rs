@@ -3254,6 +3254,10 @@ pub struct InitOptions {
     /// memory budget. `None` keeps upstream's `hashlist_maxsize`
     /// (Transport.py), [`rns_transport::constants::HASHLIST_MAXSIZE`].
     pub hashlist_maxsize: Option<usize>,
+    /// Embedder choice: destinations remembered at most, for a host with a
+    /// memory budget; see
+    /// [`rns_transport::actor::TransportActorOptions::known_destinations_max`].
+    pub known_destinations_max: Option<usize>,
     /// Embedder choice: how the `config` file's text is read, for a host that
     /// keeps it encrypted.
     pub read_config: ReadConfig,
@@ -3519,6 +3523,8 @@ pub struct ReticulumConfig {
     /// generations rotate at half of it. Upstream has no configuration key,
     /// so only [`InitOptions::hashlist_maxsize`] changes it.
     pub hashlist_maxsize: usize,
+    /// [`InitOptions::known_destinations_max`]; upstream has no such limit.
+    pub known_destinations_max: Option<usize>,
 
     /// Optional identity file, loaded or created at startup. It signs discovery
     /// announces and supplies the key for per-interface `discovery_encrypt`.
@@ -3606,6 +3612,7 @@ impl Default for ReticulumConfig {
             loglevel: 3,
             inbound_queue_lengths: InboundQueueLengths::default(),
             hashlist_maxsize: rns_transport::constants::HASHLIST_MAXSIZE,
+            known_destinations_max: None,
             network_identity_path: None,
             discover_interfaces: false,
             autoconnect_discovered_interfaces: 0,
@@ -4134,6 +4141,7 @@ impl ReticulumConfig {
         if let Some(hashlist_maxsize) = options.hashlist_maxsize {
             self.hashlist_maxsize = hashlist_maxsize;
         }
+        self.known_destinations_max = options.known_destinations_max;
     }
 
     /// Parse configuration, panicking on a value error. Use `try_from_config`
@@ -4330,6 +4338,7 @@ pub async fn init_with_policy_holding(
         actor_options.local_hops_delta = generate_local_hops_delta();
     }
     actor_options.stamp_events = Some(crate::stamp_events::sender());
+    actor_options.known_destinations_max = rc.known_destinations_max;
     let (mut actor, transport_tx) = rns_transport::actor::TransportActor::new_with_options(
         4096,
         rc.hashlist_maxsize,

@@ -2,54 +2,58 @@ use super::*;
 use crate::now_f64;
 
 impl TransportActor {
+    fn path_table_entry(
+        &self,
+        hash: [u8; 16],
+        entry: &crate::path_table::PathEntry,
+    ) -> crate::messages::PathTableRpcEntry {
+        let iface = self.interfaces.get(&entry.interface_id);
+        let interface = iface
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| format!("interface_{}", entry.interface_id));
+        let interface_hash = crate::persistence::interface_hash_from_name(
+            iface.map_or(interface.as_str(), |e| e.upstream_name()),
+        );
+        let known = self.recent_announces.get(&hash);
+        crate::messages::PathTableRpcEntry {
+            hash,
+            timestamp: entry.timestamp,
+            via: Some(entry.next_hop.unwrap_or(hash)),
+            hops: entry.hops,
+            expires: entry.expires,
+            value: known.map(|k| k.stamp_value),
+            used: entry.used,
+            lr_cost: known.and_then(|k| k.lr_cost),
+            interface,
+            interface_hash,
+            state: self.path_table.get_state(&hash),
+            interface_id: entry.interface_id,
+            interface_mode: iface
+                .map(|e| e.mode)
+                .unwrap_or(crate::constants::InterfaceMode::Full),
+            interface_role: iface.map(|e| e.role).unwrap_or_default(),
+        }
+    }
+
     pub(super) fn handle_query(
         &mut self,
         query: crate::messages::TransportQuery,
     ) -> crate::messages::TransportQueryResponse {
         use crate::messages::*;
         match query {
-            TransportQuery::GetPathTable => {
-                let entries: Vec<PathTableRpcEntry> = self
-                    .path_table
+            TransportQuery::GetPathTable => TransportQueryResponse::PathTable(
+                self.path_table
                     .iter_live()
-                    .map(|(hash, entry)| {
-                        let iface = self.interfaces.get(&entry.interface_id);
-                        let iface_name = iface
-                            .map(|e| e.name.clone())
-                            .unwrap_or_else(|| format!("interface_{}", entry.interface_id));
-                        let interface_hash = crate::persistence::interface_hash_from_name(
-                            iface.map_or(iface_name.as_str(), |e| e.upstream_name()),
-                        );
-                        let hash = hash.into_bytes();
-                        let known = self.recent_announces.get(&hash);
-                        PathTableRpcEntry {
-                            hash,
-                            timestamp: entry.timestamp,
-                            via: Some(entry.next_hop.unwrap_or(hash)),
-                            hops: entry.hops,
-                            expires: entry.expires,
-                            value: known.map(|k| k.stamp_value),
-                            used: entry.used,
-                            lr_cost: known.and_then(|k| k.lr_cost),
-                            interface: iface_name,
-                            interface_hash,
-                            state: self.path_table.get_state(&hash),
-                            interface_id: entry.interface_id,
-                            interface_mode: self
-                                .interfaces
-                                .get(&entry.interface_id)
-                                .map(|e| e.mode)
-                                .unwrap_or(crate::constants::InterfaceMode::Full),
-                            interface_role: self
-                                .interfaces
-                                .get(&entry.interface_id)
-                                .map(|e| e.role)
-                                .unwrap_or_default(),
-                        }
-                    })
-                    .collect();
-                TransportQueryResponse::PathTable(entries)
-            }
+                    .map(|(hash, entry)| self.path_table_entry(hash.into_bytes(), entry))
+                    .collect(),
+            ),
+            TransportQuery::GetPathEntry { dest } => TransportQueryResponse::PathTable(
+                self.path_table
+                    .get_live(&dest)
+                    .map(|entry| self.path_table_entry(dest, entry))
+                    .into_iter()
+                    .collect(),
+            ),
             TransportQuery::GetInterfaceStats => {
                 let now = now_f64();
                 // Reticulum.py: stats follow Transport.interfaces, bitrate order.

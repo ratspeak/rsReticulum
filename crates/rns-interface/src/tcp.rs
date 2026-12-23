@@ -3,12 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use crate::hdlc;
 use crate::kiss;
+use crate::shared_read::read_with;
 use crate::traits::{
     ClientCountGuard, InterfaceDirection, InterfaceHandle, InterfaceId, InterfaceMode,
     TunnelIdentity, handoff_accepted_interface, open_client_connection, python_address_name,
@@ -491,18 +492,17 @@ async fn tcp_read_loop(
     ifac_size: usize,
 ) -> ConnectError {
     let mut ended = ConnectError::ClosedByPeer;
-    let mut buf = [0u8; 32768];
 
     if kiss_framing {
         let mut deframer = kiss::KissByteDeframer::new(hw_mtu);
         loop {
-            match reader.read(&mut buf).await {
-                Ok(0) => {
+            match read_with(&mut reader, |bytes| deframer.feed(bytes)).await {
+                Ok(None) => {
                     tracing::info!(interface_id, "TCP read: EOF");
                     break;
                 }
-                Ok(n) => {
-                    for event in deframer.feed(&buf[..n]) {
+                Ok(Some(events)) => {
+                    for event in events {
                         let kiss::KissEvent::Data(frame) = event else {
                             continue;
                         };
@@ -534,13 +534,13 @@ async fn tcp_read_loop(
             Some(hw_mtu + ifac_size),
         );
         loop {
-            match reader.read(&mut buf).await {
-                Ok(0) => {
+            match read_with(&mut reader, |bytes| deframer.feed(bytes)).await {
+                Ok(None) => {
                     tracing::info!(interface_id, "TCP read: EOF");
                     break;
                 }
-                Ok(n) => {
-                    for frame in deframer.feed(&buf[..n]) {
+                Ok(Some(frames)) => {
+                    for frame in frames {
                         if frame.is_empty() {
                             continue;
                         }

@@ -93,6 +93,7 @@ impl AnnounceTable {
     pub fn cull_exhausted(&mut self, max_retries: u8) -> usize {
         let before = self.entries.len();
         self.entries.retain(|_, entry| entry.retries <= max_retries);
+        crate::room::release(&mut self.entries);
         before - self.entries.len()
     }
 }
