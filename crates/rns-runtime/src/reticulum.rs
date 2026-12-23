@@ -6229,15 +6229,20 @@ async fn register_observed_rnode_handle_with_kind_and_spawn_permit(
     interface_controls: &InterfaceControlMap,
     interface_registry: &InterfaceRegistry,
     kind: InterfaceKind,
+    post_init: Option<interface_factory::InterfacePostInit>,
     spawn_permit: InterfaceSpawnPermit,
 ) -> Result<(), InterfaceRegistrationError> {
+    let ifac_key = post_init.as_ref().and_then(derive_ifac_key_from_post_init);
+    let ifac_size = post_init.as_ref().map_or(0, |post_init| {
+        post_init.ifac_size.unwrap_or(post_init.default_ifac_size)
+    });
     register_owned_interface_handle_with_role_and_overrides(
         transport_tx,
         spawned.into(),
         rns_transport::messages::InterfaceRole::Normal,
         rns_transport::ingress::IngressOverrides::default(),
-        None,
-        0,
+        ifac_key,
+        ifac_size,
         interface_controls,
         interface_registry,
         kind,
@@ -7635,8 +7640,8 @@ fn derive_ifac_key_from_post_init(
 }
 
 #[derive(Clone, Default)]
-/// Optional IFAC settings for runtime-spawned TCP/Backbone interfaces.
-/// `ifac_size` is bytes (1..=64), default 16 when active. An empty or "None" name or
+/// Optional IFAC settings for runtime-spawned interfaces. `ifac_size` is
+/// bytes (1..=64); when active it defaults to 16, and to 8 on an RNode. An empty or "None" name or
 /// passphrase is ignored, as in config files. IFAC restricts interface access; it does not
 /// provide application end-to-end encryption. `Debug` redacts the passphrase,
 /// but the owned `String` is not itself a zeroizing container.
@@ -7674,6 +7679,15 @@ pub struct RuntimeBackboneClientConfig<'a> {
     pub max_reconnect_tries: Option<usize>,
     pub ifac: Option<RuntimeInterfaceIfacConfig>,
 }
+
+/// `RNodeInterface.DEFAULT_IFAC_SIZE`.
+#[cfg(any(
+    feature = "serial",
+    feature = "rnode-tcp",
+    feature = "ble",
+    target_os = "android"
+))]
+const RNODE_IFAC_SIZE: usize = 8;
 
 fn runtime_ifac_post_init(
     ifac: Option<RuntimeInterfaceIfacConfig>,
@@ -10211,8 +10225,21 @@ pub async fn spawn_ble_rnode_runtime_observed_with_options(
     args: BleRnodeRuntimeArgs<'_>,
     rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
 ) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
+    spawn_ble_rnode_runtime_observed_with_ifac(handle, args, rnode_startup_options, None).await
+}
+
+/// [`spawn_ble_rnode_runtime_observed_with_options`] with optional IFAC settings.
+#[cfg(feature = "ble")]
+pub async fn spawn_ble_rnode_runtime_observed_with_ifac(
+    handle: &ReticulumHandle,
+    args: BleRnodeRuntimeArgs<'_>,
+    rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
+    ifac: Option<RuntimeInterfaceIfacConfig>,
+) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
     let spawn_permit = ensure_runtime_interface_admission(handle)
         .map_err(RNodeRuntimeSpawnError::RuntimeAdmission)?;
+    let post_init = runtime_ifac_post_init(ifac, RNODE_IFAC_SIZE)
+        .map_err(RNodeRuntimeSpawnError::InvalidConfiguration)?;
     let BleRnodeRuntimeArgs {
         name,
         port,
@@ -10269,6 +10296,7 @@ pub async fn spawn_ble_rnode_runtime_observed_with_options(
         &handle.interface_controls,
         &handle.interface_registry,
         InterfaceKind::BleRNode,
+        post_init,
         spawn_permit,
     )
     .await
@@ -10348,8 +10376,21 @@ pub async fn spawn_rnode_runtime_observed_with_options(
     args: RnodeRuntimeArgs<'_>,
     rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
 ) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
+    spawn_rnode_runtime_observed_with_ifac(handle, args, rnode_startup_options, None).await
+}
+
+/// [`spawn_rnode_runtime_observed_with_options`] with optional IFAC settings.
+#[cfg(any(feature = "serial", feature = "rnode-tcp"))]
+pub async fn spawn_rnode_runtime_observed_with_ifac(
+    handle: &ReticulumHandle,
+    args: RnodeRuntimeArgs<'_>,
+    rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
+    ifac: Option<RuntimeInterfaceIfacConfig>,
+) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
     let spawn_permit = ensure_runtime_interface_admission(handle)
         .map_err(RNodeRuntimeSpawnError::RuntimeAdmission)?;
+    let post_init = runtime_ifac_post_init(ifac, RNODE_IFAC_SIZE)
+        .map_err(RNodeRuntimeSpawnError::InvalidConfiguration)?;
     let RnodeRuntimeArgs {
         name,
         port,
@@ -10406,6 +10447,7 @@ pub async fn spawn_rnode_runtime_observed_with_options(
         &handle.interface_controls,
         &handle.interface_registry,
         InterfaceKind::RNode,
+        post_init,
         spawn_permit,
     )
     .await
@@ -10552,8 +10594,23 @@ pub async fn spawn_ble_rnode_runtime_native_with_config_and_options(
     tcp_port: u16,
     rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
 ) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
+    spawn_ble_rnode_runtime_native_with_ifac(handle, config, tcp_port, rnode_startup_options, None)
+        .await
+}
+
+/// [`spawn_ble_rnode_runtime_native_with_config_and_options`] with optional IFAC settings.
+#[cfg(feature = "ble")]
+pub async fn spawn_ble_rnode_runtime_native_with_ifac(
+    handle: &ReticulumHandle,
+    config: interface_factory::BleRNodeInterfaceConfig,
+    tcp_port: u16,
+    rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
+    ifac: Option<RuntimeInterfaceIfacConfig>,
+) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
     let spawn_permit = ensure_runtime_interface_admission(handle)
         .map_err(RNodeRuntimeSpawnError::RuntimeAdmission)?;
+    let post_init = runtime_ifac_post_init(ifac, RNODE_IFAC_SIZE)
+        .map_err(RNodeRuntimeSpawnError::InvalidConfiguration)?;
     let name = config.name.clone();
     let config = native_ble_driver_config(config)?;
 
@@ -10580,6 +10637,7 @@ pub async fn spawn_ble_rnode_runtime_native_with_config_and_options(
         &handle.interface_controls,
         &handle.interface_registry,
         InterfaceKind::BleRNode,
+        post_init,
         spawn_permit,
     )
     .await
@@ -10604,7 +10662,18 @@ pub async fn spawn_auto_interface_runtime_with_config(
     handle: &ReticulumHandle,
     config: rns_interface::auto::AutoInterfaceConfig,
 ) -> Result<u64, String> {
+    spawn_auto_interface_runtime_with_ifac(handle, config, None).await
+}
+
+/// [`spawn_auto_interface_runtime_with_config`] with optional IFAC settings.
+/// Discovered peers inherit them.
+pub async fn spawn_auto_interface_runtime_with_ifac(
+    handle: &ReticulumHandle,
+    config: rns_interface::auto::AutoInterfaceConfig,
+    ifac: Option<RuntimeInterfaceIfacConfig>,
+) -> Result<u64, String> {
     let spawn_permit = ensure_runtime_interface_admission(handle)?;
+    let post_init = runtime_ifac_post_init(ifac, 16)?;
     let id = handle
         .id_gen
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -10620,15 +10689,30 @@ pub async fn spawn_auto_interface_runtime_with_config(
     .await
     .map_err(|e| format!("Auto interface spawn failed: {e}"))?;
 
-    register_interface_handle_with_spawn_permit(
-        &handle.transport_tx,
-        iface_handle,
-        &handle.interface_controls,
-        &handle.interface_registry,
-        spawn_permit,
-    )
-    .await
-    .map_err(|error| format!("Auto interface registration failed: {error}"))?;
+    let registered = if let Some(post_init) = post_init {
+        let ifac_key = derive_ifac_key_from_post_init(&post_init);
+        register_interface_with_post_init_and_spawn_permit(
+            &handle.transport_tx,
+            iface_handle,
+            &post_init,
+            ifac_key,
+            &handle.interface_controls,
+            &handle.interface_registry,
+            InterfaceKind::Standard,
+            spawn_permit,
+        )
+        .await
+    } else {
+        register_interface_handle_with_spawn_permit(
+            &handle.transport_tx,
+            iface_handle,
+            &handle.interface_controls,
+            &handle.interface_registry,
+            spawn_permit,
+        )
+        .await
+    };
+    registered.map_err(|error| format!("Auto interface registration failed: {error}"))?;
     tracing::info!(name = %name, id, "runtime Auto interface spawned");
     Ok(id)
 }
@@ -10911,8 +10995,21 @@ pub async fn spawn_android_usb_rnode_runtime_with_config_and_options(
     config: rns_interface::android_usb::AndroidUsbConfig,
     rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
 ) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
+    spawn_android_usb_rnode_runtime_with_ifac(handle, config, rnode_startup_options, None).await
+}
+
+/// [`spawn_android_usb_rnode_runtime_with_config_and_options`] with optional IFAC settings.
+#[cfg(target_os = "android")]
+pub async fn spawn_android_usb_rnode_runtime_with_ifac(
+    handle: &ReticulumHandle,
+    config: rns_interface::android_usb::AndroidUsbConfig,
+    rnode_startup_options: rns_interface::rnode::RNodeStartupOptions,
+    ifac: Option<RuntimeInterfaceIfacConfig>,
+) -> Result<SpawnedRNodeRuntime, RNodeRuntimeSpawnError> {
     let spawn_permit = ensure_runtime_interface_admission(handle)
         .map_err(RNodeRuntimeSpawnError::RuntimeAdmission)?;
+    let post_init = runtime_ifac_post_init(ifac, RNODE_IFAC_SIZE)
+        .map_err(RNodeRuntimeSpawnError::InvalidConfiguration)?;
     let name = config.name.clone();
     config.validate().map_err(|error| {
         RNodeRuntimeSpawnError::InvalidConfiguration(format!(
@@ -10943,6 +11040,7 @@ pub async fn spawn_android_usb_rnode_runtime_with_config_and_options(
         &handle.interface_controls,
         &handle.interface_registry,
         InterfaceKind::AndroidUsbRNode,
+        post_init,
         spawn_permit,
     )
     .await
@@ -13668,6 +13766,46 @@ mod tests {
                 .expect("interface_controls mutex poisoned")
                 .is_empty()
         );
+    }
+
+    #[cfg(feature = "rnode-tcp")]
+    #[tokio::test]
+    async fn a_radio_started_live_registers_the_ifac_a_config_file_gives_it() {
+        let (transport_tx, mut transport_rx) = acknowledging_transport(4);
+        let mut runtime = dummy_handle();
+        runtime.transport_tx = transport_tx;
+        let config = Config::parse(
+            "[interfaces]\n[[radio]]\ntype = RNodeInterface\nnetwork_name = valley\npassphrase = orchard\n",
+        )
+        .unwrap();
+        let from_file = interface_factory::InterfacePostInit::try_from_section(
+            config.subsection("interfaces", "radio").unwrap(),
+        )
+        .unwrap();
+        for (size, expected) in [(None, 8), (Some(16), 16)] {
+            let ifac = RuntimeInterfaceIfacConfig {
+                network_name: Some("valley".into()),
+                passphrase: Some("orchard".into()),
+                ifac_size: size,
+            };
+            let spawned = spawn_rnode_runtime_observed_with_ifac(
+                &runtime,
+                test_rnode_runtime_args("ifac-radio", "tcp://127.0.0.1:1"),
+                rns_interface::rnode::RNodeStartupOptions::default(),
+                Some(ifac),
+            )
+            .await
+            .unwrap();
+            let Some(TransportMessage::RegisterInterface { entry, .. }) = transport_rx.recv().await
+            else {
+                panic!("the radio registers");
+            };
+            assert!(entry.ifac_key.is_some());
+            assert_eq!(entry.ifac_key, derive_ifac_key_from_post_init(&from_file));
+            assert_eq!(entry.ifac_size, expected);
+            teardown_rnode_interface(&runtime, spawned.interface_id).await;
+            transport_rx.recv().await;
+        }
     }
 
     #[cfg(feature = "rnode-tcp")]
@@ -19389,8 +19527,8 @@ txpower = 17
     #[cfg(feature = "rnode-tcp")]
     #[tokio::test]
     async fn rnode_hardware_failure_stops_the_runtime_when_panic_on_interface_error_is_set() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let (handle, shutdown, dir) = init_with_faulting_rnode("Yes").await;
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
 
         tokio::time::timeout(Duration::from_secs(5), shutdown.wait())
             .await
@@ -19403,10 +19541,10 @@ txpower = 17
     #[cfg(feature = "rnode-tcp")]
     #[tokio::test]
     async fn rnode_hardware_failure_only_reconnects_without_panic_on_interface_error() {
-        let _stamps = crate::destination_stamper::test_settings::shared().await;
         use rns_interface::rnode::RNodeRuntimePhase;
 
         let (handle, shutdown, dir) = init_with_faulting_rnode("No").await;
+        let _stamps = crate::destination_stamper::test_settings::shared().await;
         let mut observer = handle.startup_rnode_runtimes().remove(0).observer;
 
         let failed = tokio::time::timeout(Duration::from_secs(5), async {
