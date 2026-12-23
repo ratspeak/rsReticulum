@@ -4,7 +4,7 @@
 
 - Encryption and hashing use the processor's own AES and SHA instructions on ARM (Apple devices, Android, Raspberry Pi), as they already did on Intel and AMD, so both are several times faster there.
 - Applications can keep the config file and ratchet keys encrypted: `InitOptions::read_config`, `RatchetRing::to_signed_bytes`, and `RatchetRing::from_signed_bytes`.
-- A transport node with many connections uses much less memory: announces waiting to go out are shared between connections, queues and tables give their room back after a burst, and a connection holds no read buffer while it is quiet. With 1,000 connections and a burst of announces, `rnsd-rs` peaks at under a third of what it did.
+- A transport node with many connections uses much less memory: announces waiting to go out are shared between connections, queues and tables give their room back after a burst, and a connection holds no read buffer while it is quiet. With 1,000 connections and a burst of announces, `rnsd-rs` peaks at less than half of what it did.
 - Applications on a memory budget can cap how many never-used destinations are remembered (`InitOptions::known_destinations_max`), and read one path without the whole table (`TransportQuery::GetPathEntry`).
 - Sending, receiving, and compressing data take much less memory: a short message is compressed in about 1 MB instead of 8 MB, files that can't shrink are sent as they are, and a file in transfer is no longer copied at every step.
 - `rns_crypto::sha::sha256_of` hashes data in parts.
