@@ -8,6 +8,7 @@
 - Applications on a memory budget can cap how many never-used destinations are remembered (`InitOptions::known_destinations_max`), and read one path without the whole table (`TransportQuery::GetPathEntry`).
 - Sending, receiving, and compressing data take much less memory: a short message is compressed in about 1 MB instead of 8 MB, files that can't shrink are sent as they are, and a file in transfer is no longer copied at every step.
 - `rns_crypto::sha::sha256_of` hashes data in parts.
+- A transport node on Android keeps the same transport identity across restarts, so paths through it keep working.
 
 ## 1.6.1 - 2026-12-19
 
