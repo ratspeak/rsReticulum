@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.2 - 2026-12-24
+
 - Encryption and hashing use the processor's own AES and SHA instructions on ARM (Apple devices, Android, Raspberry Pi), as they already did on Intel and AMD, so both are several times faster there.
 - Applications can keep the config file and ratchet keys encrypted: `InitOptions::read_config`, `RatchetRing::to_signed_bytes`, and `RatchetRing::from_signed_bytes`.
 - A transport node with many connections uses much less memory: announces waiting to go out are shared between connections, queues and tables give their room back after a burst, and a connection holds no read buffer while it is quiet. With 1,000 connections and a burst of announces, `rnsd-rs` peaks at less than half of what it did.
