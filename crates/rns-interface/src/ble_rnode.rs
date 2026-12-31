@@ -148,7 +148,7 @@ const RNODE_BLE_CAPABILITY_PREFLIGHT_TIMEOUT: Duration = Duration::from_millis(5
 #[cfg(not(test))]
 const RNODE_BLE_STARTUP_QUIET: Duration = Duration::from_millis(100);
 #[cfg(test)]
-const RNODE_BLE_STARTUP_QUIET: Duration = Duration::from_millis(5);
+const RNODE_BLE_STARTUP_QUIET: Duration = Duration::from_millis(50);
 
 /// `stop_ble_rnode_interface` flips false; the read_task removes the entry
 /// on its way out.
@@ -7623,7 +7623,7 @@ mod tests {
                 &mut preflight,
                 &running,
                 Duration::from_secs(1),
-                Duration::from_millis(5),
+                Duration::from_millis(50),
             )
             .await
             .is_ok()
@@ -7686,7 +7686,7 @@ mod tests {
                 &mut preflight,
                 &running,
                 Duration::from_secs(1),
-                Duration::from_millis(5),
+                Duration::from_millis(50),
             )
             .await,
             Err(BlePreflightBoundaryError::Rejected(
