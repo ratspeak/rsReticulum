@@ -29,6 +29,8 @@
 //! seven peers.
 
 use rns_transport::messages::{InterfacePacketCapacity, InterfaceTransportSender};
+#[cfg(any(test, all(feature = "ble", target_os = "windows")))]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1396,6 +1398,59 @@ impl PeerReassembly {
     fn prune(&mut self) {
         self.streams
             .retain(|_, set| set.started.elapsed() < FRAGMENT_TIMEOUT);
+    }
+}
+
+/// How long a write waits for the one before it.
+#[cfg(any(test, all(feature = "ble", target_os = "windows")))]
+const WRITE_HOLD: Duration = Duration::from_millis(500);
+
+/// Puts writes to our GATT server back in the order they were sent. Windows
+/// raises each on a thread of its own, so a packet's frames overtake each
+/// other, and reassembly needs them in order.
+#[cfg(any(test, all(feature = "ble", target_os = "windows")))]
+#[derive(Default)]
+struct WriteOrder {
+    /// By the order Windows raised them, which is nearly the order sent.
+    held: BTreeMap<u64, (String, Vec<u8>, Instant)>,
+    /// The `(seq, total)` each peer's packet in progress needs next.
+    open: HashMap<String, (u16, u16)>,
+}
+
+#[cfg(any(test, all(feature = "ble", target_os = "windows")))]
+impl WriteOrder {
+    fn hold(&mut self, ticket: u64, peer: String, data: Vec<u8>, now: Instant) {
+        self.held.insert(ticket, (peer, data, now));
+    }
+
+    /// The next write in order, or one that has waited out [`WRITE_HOLD`].
+    fn next(&mut self, now: Instant) -> Option<(String, Vec<u8>)> {
+        let follows = |(peer, data, _): &(String, Vec<u8>, Instant)| {
+            let frame = parse_fragment_header(data).filter(|h| h.kind != FragmentType::Start);
+            self.open.get(peer).copied() == frame.map(|h| (h.seq, h.total))
+        };
+        let waited = |(_, _, since): &(String, Vec<u8>, Instant)| {
+            now.saturating_duration_since(*since) >= WRITE_HOLD
+        };
+        let ticket = *self
+            .held
+            .iter()
+            .find(|(_, write)| follows(write))
+            .or_else(|| self.held.iter().find(|(_, write)| waited(write)))?
+            .0;
+        let (peer, data, _) = self.held.remove(&ticket)?;
+        match parse_fragment_header(&data) {
+            Some(h) if h.kind != FragmentType::End => {
+                if self.open.len() >= SERVER_STREAM_CAP {
+                    self.open.clear();
+                }
+                self.open.insert(peer.clone(), (h.seq + 1, h.total));
+            }
+            _ => {
+                self.open.remove(&peer);
+            }
+        }
+        Some((peer, data))
     }
 }
 
@@ -5293,6 +5348,7 @@ mod windows_peripheral {
         service_uuid: uuid::Uuid,
         rx_uuid: uuid::Uuid,
         tx_uuid: uuid::Uuid,
+        generation: u64,
     ) -> Result<(GattServiceProvider, GattLocalCharacteristic), StartError> {
         // Without the role Windows still creates the service and only its
         // advertisement fails. Not permanent: another adapter may be plugged in.
@@ -5349,46 +5405,30 @@ mod windows_peripheral {
         let rx_char = rx_create
             .Characteristic()
             .map_err(|e| format!("rx Characteristic(): {e}"))?;
-        // Write handler: pull bytes out of the request's Value, push on the
-        // inbound channel with the session's DeviceId as peer identifier.
+        // Windows raises every write on its own thread: take its place in line
+        // first, and leave the slow address lookup to `deliver_writes`.
+        let (writes, arrived) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("ble-peer-writes".to_string())
+            .spawn(move || deliver_writes(arrived, generation))
+            .map_err(|e| format!("rx delivery thread: {e}"))?;
+        let tickets = AtomicU64::new(0);
         let handler = TypedEventHandler::<
             GattLocalCharacteristic,
             windows::Devices::Bluetooth::GenericAttributeProfile::GattWriteRequestedEventArgs,
         >::new(move |_sender, args| {
+            let ticket = tickets.fetch_add(1, Ordering::Relaxed);
             let args = match args {
                 Some(a) => a,
                 None => return Ok(()),
             };
             let deferral = args.GetDeferral().ok();
-            let session = args.Session()?;
-            // BluetoothDeviceId isn't stringable directly; go through its
-            // HSTRING `.Id()`, then use HSTRING's Display impl
-            // (UTF-16 lossy) via ToString. Used purely as a peer-address
-            // key for fan-out / anti-loop — format just needs to be stable
-            // per device for the duration of the session.
-            let device_id = session
-                .DeviceId()
-                .ok()
-                .and_then(|d| d.Id().ok())
-                .map(|id| peer_address(&id))
-                .unwrap_or_default();
+            let device = args.Session()?.DeviceId()?.Id()?;
             let request = args.GetRequestAsync()?.get()?;
-            let buf = request.Value()?;
-            let reader = DataReader::FromBuffer(&buf)?;
-            let len = reader.UnconsumedBufferLength()? as usize;
-            let mut bytes = vec![0u8; len];
+            let reader = DataReader::FromBuffer(&request.Value()?)?;
+            let mut bytes = vec![0u8; reader.UnconsumedBufferLength()? as usize];
             reader.ReadBytes(&mut bytes)?;
-            if let Some(tx) = inbound_sender()
-                && let Err(e) = tx.try_send((device_id.clone(), false, bytes))
-            {
-                tracing::warn!(
-                    target: "ble_trace",
-                    step = "windows_rx.channel_full",
-                    peer = %device_id,
-                    err = %e,
-                    "Windows BLE RX: inbound channel full, dropping frame"
-                );
-            }
+            let _ = writes.send((ticket, device, bytes));
             let _ = request.Respond();
             if let Some(d) = deferral {
                 let _ = d.Complete();
@@ -5458,20 +5498,25 @@ mod windows_peripheral {
         provider
             .StartAdvertisingWithParameters(&adv_params)
             .map_err(|e| format!("StartAdvertising: {e}"))?;
-        // StartAdvertising returns before the radio answers. One still
-        // starting at the deadline is left to `watch_until_lost`.
+        // StartAdvertising returns before the radio answers, and Windows reports
+        // Aborted for a moment before Started: only one that lasts is a failure.
+        // One still starting at the deadline is left to `watch_until_lost`.
         let deadline = Instant::now() + ADVERTISING_START;
-        while Instant::now() < deadline {
-            match provider.AdvertisementStatus() {
-                Ok(status) if is_advertising(status) => break,
-                Ok(AdvertisementStatus::Aborted) => {
+        loop {
+            let status = provider.AdvertisementStatus();
+            if status.as_ref().is_ok_and(|status| is_advertising(*status)) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                if status.is_ok_and(|status| status == AdvertisementStatus::Aborted) {
                     let _ = provider.StopAdvertising();
                     return Err("Windows aborted the Bluetooth advertisement"
                         .to_string()
                         .into());
                 }
-                _ => std::thread::sleep(Duration::from_millis(50)),
+                break;
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
 
         Ok((provider, tx_char))
@@ -5537,6 +5582,40 @@ mod windows_peripheral {
         address
     }
 
+    /// A write as Windows raised it: its place in line, the writer's device id,
+    /// and the bytes.
+    type RaisedWrite = (u64, windows::core::HSTRING, Vec<u8>);
+
+    /// Hands the service's writes to the session's reassembler in order, until
+    /// the service or the session ends.
+    fn deliver_writes(raised: std::sync::mpsc::Receiver<RaisedWrite>, generation: u64) {
+        use std::sync::mpsc::RecvTimeoutError;
+        let mut order = super::WriteOrder::default();
+        while generation_is_current(generation) {
+            match raised.recv_timeout(super::WRITE_HOLD) {
+                // A keepalive may fall between two frames of a packet.
+                Ok((_, _, data)) if data.is_empty() || data == [0x00] => {}
+                Ok((ticket, device, data)) => {
+                    order.hold(ticket, peer_address(&device), data, Instant::now());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while let Some((peer, data)) = order.next(Instant::now()) {
+                if let Some(tx) = inbound_sender()
+                    && let Err(e) = tx.try_send((peer, false, data))
+                {
+                    tracing::warn!(
+                        target: "ble_trace",
+                        step = "windows_rx.channel_full",
+                        err = %e,
+                        "Windows BLE RX: inbound channel full, dropping frame"
+                    );
+                }
+            }
+        }
+    }
+
     /// Start the GATT server supervisor for this session. It restarts the
     /// provider after the radio or advertisement goes away, and gives up for
     /// good on errors that can't change (Windows refusing the app).
@@ -5549,11 +5628,12 @@ mod windows_peripheral {
         let mut backoff = BACKOFF_MIN;
         let mut reported: Option<String> = None;
         while generation_is_current(generation) {
-            let started = tokio::task::spawn_blocking(|| {
+            let started = tokio::task::spawn_blocking(move || {
                 build_and_start_service(
                     super::RATSPEAK_SERVICE_UUID,
                     super::RATSPEAK_RX_UUID,
                     super::RATSPEAK_TX_UUID,
+                    generation,
                 )
             })
             .await
@@ -8689,6 +8769,61 @@ mod tests {
             Some(four[2].clone())
         );
         assert!(stream.is_none());
+    }
+
+    /// Runs writes, given in arrival order as `(ticket, frame)`, through
+    /// [`WriteOrder`] and reassembly.
+    fn packets_from_writes(writes: &[(u64, Vec<u8>)], wait: Duration) -> Vec<Vec<u8>> {
+        let mut order = WriteOrder::default();
+        let mut streams = PeerReassembly::default();
+        let (start, mut out) = (Instant::now(), Vec::new());
+        let mut take = |order: &mut WriteOrder, now| {
+            while let Some((peer, data)) = order.next(now) {
+                out.extend(streams.consume(&peer, false, data));
+            }
+        };
+        for (ticket, data) in writes {
+            order.hold(*ticket, "a".to_string(), data.clone(), start);
+            take(&mut order, start);
+        }
+        take(&mut order, start + wait);
+        assert!(order.held.is_empty() || wait < WRITE_HOLD);
+        out
+    }
+
+    #[test]
+    fn overtaking_writes_are_put_back_in_order() {
+        let (first, mut frames) = frames_of(380, 100, 0x01);
+        let raw = vec![0x08, 7, 7, 7, 7, 7];
+        let (last, tail) = frames_of(150, 100, 0x05);
+        frames.push(raw.clone());
+        frames.extend(tail);
+        let sent: Vec<(u64, Vec<u8>)> = (0..).zip(frames).collect();
+        let whole = vec![first, raw, last];
+        assert_eq!(packets_from_writes(&sent, Duration::ZERO), whole);
+        // Any two neighbours swapped, whether Windows raised them so or the
+        // first took longer to read.
+        for i in 1..sent.len() {
+            let mut arrived = sent.clone();
+            arrived.swap(i - 1, i);
+            assert_eq!(packets_from_writes(&arrived, Duration::ZERO).len(), 3);
+            let raised: Vec<_> = (0..).zip(arrived.iter().map(|w| w.1.clone())).collect();
+            assert_eq!(packets_from_writes(&raised, Duration::ZERO).len(), 3);
+        }
+        // One packet entirely backwards.
+        let backwards: Vec<_> = sent[..4].iter().rev().cloned().collect();
+        assert_eq!(packets_from_writes(&backwards, Duration::ZERO), whole[..1]);
+    }
+
+    #[test]
+    fn a_write_that_never_comes_holds_the_rest_only_briefly() {
+        let (_, broken) = frames_of(380, 100, 0x01);
+        let (next, after) = frames_of(150, 100, 0x05);
+        let writes: Vec<_> = (0..)
+            .zip(broken[..1].iter().chain(&after).cloned())
+            .collect();
+        assert!(packets_from_writes(&writes, Duration::ZERO).is_empty());
+        assert_eq!(packets_from_writes(&writes, WRITE_HOLD), [next]);
     }
 
     #[test]

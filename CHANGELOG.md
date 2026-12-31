@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Bluetooth Peer on Windows checks that the adapter can be found by other devices and that Windows really started the advertisement, and says in words why it could not.
+- Bluetooth Peer on Windows puts a phone's frames back in order, so messages split into several frames arrive.
 
 ## 1.6.2 - 2026-12-24
 
