@@ -69,13 +69,9 @@ jni = "0.19"
 [target.'cfg(target_os = "linux")'.dependencies]
 bluer = { version = "0.17", features = ["bluetoothd"], optional = true }
 
-# Windows BLE Peripheral via WinRT GattServiceProvider (MSIX-packaged apps).
-# Windows-only target dep so cross-platform builds don't pull in WinRT
-# shims. The windows_peripheral module is gated by `ble` feature and
-# target_os. GattServiceProvider.CreateAsync returns AccessDenied for
-# unpackaged Win32 binaries; we surface that as a clear peripheral-
-# unavailable event so embedding UIs can direct users to an MSIX build for
-# discoverability.
+# Windows BLE Peripheral via WinRT GattServiceProvider. Windows-only target dep
+# so cross-platform builds don't pull in WinRT shims. The windows_peripheral
+# module is gated by `ble` feature and target_os.
 [target.'cfg(target_os = "windows")'.dependencies]
 # Resolution floor for Tokio's socket backend: older Mio lets child processes
 # inherit sockets and keep shared/network listeners alive after shutdown.

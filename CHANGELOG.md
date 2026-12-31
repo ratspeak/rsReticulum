@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bluetooth Peer on Windows checks that the adapter can be found by other devices and that Windows really started the advertisement, and says in words why it could not.
+
 ## 1.6.2 - 2026-12-24
 
 - Encryption and hashing use the processor's own AES and SHA instructions on ARM (Apple devices, Android, Raspberry Pi), as they already did on Intel and AMD, so both are several times faster there.

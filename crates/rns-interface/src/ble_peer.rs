@@ -494,8 +494,8 @@ pub enum BlePeerEvent {
         address: String,
         rssi: i16,
     },
-    /// Peripheral role failed to start (e.g. Windows without packaged-app
-    /// identity). Mesh continues central-only.
+    /// Peripheral role failed to start (e.g. an adapter without it). Mesh
+    /// continues central-only.
     PeripheralUnavailable {
         reason: String,
     },
@@ -5192,11 +5192,9 @@ mod linux_peripheral {
 mod windows_peripheral {
     //! Windows BLE Peripheral via WinRT `GattServiceProvider`.
     //!
-    //! Works on Windows 10 1809+ for MSIX-packaged apps with the
-    //! `bluetoothGenericAttributeProfile` capability. Unpackaged Win32 apps
-    //! hit `AccessDenied` on `CreateAsync` — we detect that path and fall
-    //! back to central-only with a clear `PeripheralUnavailable` event so
-    //! embedding UIs can direct users toward a packaged installer.
+    //! Windows 11 serves programs with and without a package identity. Where
+    //! Windows refuses, the role reports `PeripheralUnavailable` and the
+    //! interface stays central-only.
     //!
     //! Writes from connected centrals route through a per-process
     //! (peer_address, data) channel that the spawn function's reassembler
@@ -5208,7 +5206,9 @@ mod windows_peripheral {
     use tokio::sync::mpsc;
     use windows::Devices::Bluetooth::GenericAttributeProfile::{
         GattCharacteristicProperties, GattLocalCharacteristic, GattLocalCharacteristicParameters,
-        GattProtectionLevel, GattServiceProvider, GattServiceProviderAdvertisingParameters,
+        GattProtectionLevel, GattServiceProvider,
+        GattServiceProviderAdvertisementStatus as AdvertisementStatus,
+        GattServiceProviderAdvertisingParameters,
     };
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::Streams::{DataReader, DataWriter};
@@ -5294,22 +5294,32 @@ mod windows_peripheral {
         rx_uuid: uuid::Uuid,
         tx_uuid: uuid::Uuid,
     ) -> Result<(GattServiceProvider, GattLocalCharacteristic), StartError> {
+        // Without the role Windows still creates the service and only its
+        // advertisement fails. Not permanent: another adapter may be plugged in.
+        let adapter = windows::Devices::Bluetooth::BluetoothAdapter::GetDefaultAsync()
+            .and_then(|op| op.get())
+            .map_err(|_| "no Bluetooth adapter".to_string())?;
+        if !adapter.IsPeripheralRoleSupported().unwrap_or(true) {
+            return Err("this Bluetooth adapter can't be found by other devices"
+                .to_string()
+                .into());
+        }
         let svc_guid = uuid_to_guid(service_uuid);
         let create_result = GattServiceProvider::CreateAsync(svc_guid)
             .and_then(|op| op.get())
             .map_err(|e| StartError {
                 permanent: super::winrt_failure_is_permanent(None, Some(e.code().0)),
-                reason: format!("GattServiceProvider::CreateAsync: {e}"),
+                reason: if e.code().0 == super::E_ACCESSDENIED {
+                    "Windows refused this app a Bluetooth service".to_string()
+                } else {
+                    format!("GattServiceProvider::CreateAsync: {e}")
+                },
             })?;
         let error = create_result.Error().map(|e| e.0).unwrap_or(-1);
         if error != 0 {
             return Err(StartError {
                 permanent: super::winrt_failure_is_permanent(Some(error), None),
-                reason: format!(
-                    "GattServiceProvider creation returned BluetoothError {error}; \
-                     an unpackaged app needs the MSIX build and the \
-                     `bluetoothGenericAttributeProfile` capability"
-                ),
+                reason: super::winrt_bluetooth_error(error),
             });
         }
         let provider = create_result
@@ -5448,8 +5458,32 @@ mod windows_peripheral {
         provider
             .StartAdvertisingWithParameters(&adv_params)
             .map_err(|e| format!("StartAdvertising: {e}"))?;
+        // StartAdvertising returns before the radio answers. One still
+        // starting at the deadline is left to `watch_until_lost`.
+        let deadline = Instant::now() + ADVERTISING_START;
+        while Instant::now() < deadline {
+            match provider.AdvertisementStatus() {
+                Ok(status) if is_advertising(status) => break,
+                Ok(AdvertisementStatus::Aborted) => {
+                    let _ = provider.StopAdvertising();
+                    return Err("Windows aborted the Bluetooth advertisement"
+                        .to_string()
+                        .into());
+                }
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
 
         Ok((provider, tx_char))
+    }
+
+    const ADVERTISING_START: Duration = Duration::from_secs(2);
+
+    fn is_advertising(status: AdvertisementStatus) -> bool {
+        matches!(
+            status,
+            AdvertisementStatus::Started | AdvertisementStatus::StartedWithoutAllAdvertisementData
+        )
     }
 
     pub(super) struct StartError {
@@ -5505,7 +5539,7 @@ mod windows_peripheral {
 
     /// Start the GATT server supervisor for this session. It restarts the
     /// provider after the radio or advertisement goes away, and gives up for
-    /// good on errors that can't change (an unpackaged app).
+    /// good on errors that can't change (Windows refusing the app).
     pub async fn start_advertising(generation: u64) -> Result<(), String> {
         track_child_task(generation, tokio::spawn(supervise(generation)));
         Ok(())
@@ -5570,7 +5604,6 @@ mod windows_peripheral {
     /// Return when the advertisement stops or aborts (radio off, adapter
     /// gone) or the session ends.
     async fn watch_until_lost(generation: u64) {
-        use windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProviderAdvertisementStatus as Status;
         loop {
             tokio::time::sleep(PROBE_INTERVAL).await;
             if !generation_is_current(generation) {
@@ -5580,10 +5613,7 @@ mod windows_peripheral {
                 .lock_unpoisoned()
                 .as_ref()
                 .and_then(|inner| inner.provider.AdvertisementStatus().ok());
-            if !matches!(
-                status,
-                Some(Status::Started | Status::StartedWithoutAllAdvertisementData)
-            ) {
+            if !status.is_some_and(is_advertising) {
                 return;
             }
         }
@@ -5842,15 +5872,31 @@ async fn disconnect_central_peripherals() {
     }
 }
 
-/// A WinRT GATT server failure that retrying can't fix: no package identity
-/// (unpackaged apps get `E_ACCESSDENIED`), or Bluetooth that policy, hardware
-/// or consent rules out. Radio off, busy or other errors are worth a retry.
+#[cfg(any(test, target_os = "windows"))]
+const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
+
+/// A WinRT GATT server failure that retrying can't fix: Windows refusing the
+/// app, or Bluetooth that policy, hardware or consent rules out. Radio off,
+/// busy or other errors are worth a retry.
 #[cfg(any(test, target_os = "windows"))]
 fn winrt_failure_is_permanent(bluetooth_error: Option<i32>, hresult: Option<i32>) -> bool {
-    const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
     // BluetoothError: DisabledByPolicy 5, NotSupported 6, ConsentRequired 8,
     // TransportNotSupported 9.
     hresult == Some(E_ACCESSDENIED) || matches!(bluetooth_error, Some(5 | 6 | 8 | 9))
+}
+
+/// A WinRT `BluetoothError` in words, for the log and the interface's status.
+#[cfg(any(test, target_os = "windows"))]
+fn winrt_bluetooth_error(error: i32) -> String {
+    match error {
+        1 => "the Bluetooth radio is not available".into(),
+        2 => "Bluetooth is in use by another app".into(),
+        5 => "Bluetooth is turned off by this computer's policy".into(),
+        6 | 9 => "this Bluetooth adapter does not support it".into(),
+        7 => "Bluetooth is turned off".into(),
+        8 => "Bluetooth needs permission in Windows Settings".into(),
+        other => format!("Bluetooth error {other}"),
+    }
 }
 
 /// Format a 48-bit WinRT Bluetooth address the way btleplug names devices.
@@ -9162,11 +9208,8 @@ mod tests {
     }
 
     #[test]
-    fn an_unpackaged_windows_server_is_not_retried() {
-        assert!(winrt_failure_is_permanent(
-            None,
-            Some(0x8007_0005_u32 as i32)
-        ));
+    fn a_server_windows_refuses_is_not_retried() {
+        assert!(winrt_failure_is_permanent(None, Some(E_ACCESSDENIED)));
         assert!(winrt_failure_is_permanent(Some(6), None));
         assert!(winrt_failure_is_permanent(Some(5), None));
         // Radio off (DisabledByUser), radio missing, busy: retried.
@@ -9177,6 +9220,8 @@ mod tests {
             None,
             Some(0x8000_4005_u32 as i32)
         ));
+        assert_eq!(winrt_bluetooth_error(7), "Bluetooth is turned off");
+        assert_eq!(winrt_bluetooth_error(4), "Bluetooth error 4");
     }
 
     #[test]
